@@ -56,7 +56,13 @@ pip install -r requirements.txt
 python scripts/check_setup.py
 ```
 
-6. Start the bot:
+6. Run the test suite:
+
+```bash
+python -m pytest
+```
+
+7. Start the bot:
 
 ```bash
 python main.py
