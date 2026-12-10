@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 import logging
 
 from aiogram import Router
@@ -11,7 +13,7 @@ from config import Settings
 from db import MemoryUnavailableError, UserMemoryStore, is_name_related_query
 from formatting import telegram_html_from_markdown
 from i18n import command_definitions, normalize_language, t
-from llm import OpenRouterClient
+from llm import GeminiClient
 from schemas import ConversationTurn, ExtractedMemory
 
 
@@ -24,6 +26,39 @@ NAME_FORGET_PATTERNS = (
     "forget my name",
     "forget what my name is",
 )
+
+
+class PendingMemoryWrites:
+    def __init__(self) -> None:
+        self._latest: dict[int, asyncio.Task[None]] = {}
+        self._closed = False
+
+    def submit(self, user_id: int, write: Callable[[], Awaitable[None]]) -> None:
+        if self._closed:
+            return
+        previous = self._latest.get(user_id)
+
+        async def run() -> None:
+            try:
+                if previous is not None:
+                    await previous
+                await write()
+            except Exception:
+                logger.exception("Automatic memory write failed for user %s.", user_id)
+            finally:
+                if self._latest.get(user_id) is asyncio.current_task():
+                    del self._latest[user_id]
+
+        self._latest[user_id] = asyncio.create_task(run())
+
+    async def wait_for_user(self, user_id: int) -> None:
+        pending = self._latest.get(user_id)
+        if pending is not None:
+            await asyncio.shield(pending)
+
+    async def close(self) -> None:
+        self._closed = True
+        await asyncio.gather(*self._latest.values())
 
 
 def _command_payload(message: Message) -> str:
@@ -81,15 +116,11 @@ async def _set_command_language(message: Message, user_id: int, language: str) -
     )
 
 
-async def _extract_memory(user_message: str, llm_client: OpenRouterClient) -> ExtractedMemory:
-    return await llm_client.extract_memory(user_message)
-
-
-async def _extract_memory_with_fallback(user_message: str, llm_client: OpenRouterClient) -> ExtractedMemory:
+async def _extract_memory_with_fallback(user_message: str, llm_client: GeminiClient) -> ExtractedMemory:
     try:
-        return await _extract_memory(user_message, llm_client)
+        return await llm_client.extract_memory(user_message)
     except Exception:
-        logger.exception("LLM memory extraction failed; skipping automatic memory update.")
+        logger.exception("Gemini extraction failed for /remember; using the explicit text.")
         return ExtractedMemory()
 
 
@@ -116,6 +147,7 @@ async def _perform_forget(
     message: Message,
     memory_store: UserMemoryStore,
     settings: Settings,
+    memory_writes: PendingMemoryWrites,
     query: str,
 ) -> None:
     identity = _get_user_identity(message)
@@ -125,6 +157,7 @@ async def _perform_forget(
         return
 
     user_id, username = identity
+    await memory_writes.wait_for_user(user_id)
     language = await _get_user_language(memory_store, settings, user_id)
     try:
         await memory_store.ensure_user(user_id, username)
@@ -149,8 +182,9 @@ async def _perform_forget(
 
 def build_router(
     memory_store: UserMemoryStore,
-    llm_client: OpenRouterClient,
+    llm_client: GeminiClient,
     settings: Settings,
+    memory_writes: PendingMemoryWrites,
 ) -> Router:
     router = Router(name="assistant")
 
@@ -200,6 +234,7 @@ def build_router(
 
         user_id, username = identity
         try:
+            await memory_writes.wait_for_user(user_id)
             await memory_store.ensure_user(user_id, username)
             await memory_store.apply_memory(user_id, ExtractedMemory(preferences={"language": language}))
             await _set_command_language(message, user_id, language)
@@ -230,6 +265,7 @@ def build_router(
 
         user_id, username = identity
         try:
+            await memory_writes.wait_for_user(user_id)
             await memory_store.ensure_user(user_id, username)
             extracted_memory = await _extract_memory_with_fallback(payload, llm_client)
             await memory_store.apply_memory(user_id, extracted_memory)
@@ -262,7 +298,7 @@ def build_router(
             await message.answer(t(language, "forget_example"))
             return
 
-        await _perform_forget(message, memory_store, settings, payload)
+        await _perform_forget(message, memory_store, settings, memory_writes, payload)
 
     @router.message(Command("facts"))
     async def facts_handler(message: Message) -> None:
@@ -278,6 +314,7 @@ def build_router(
         user_id, username = identity
         language = await _get_user_language(memory_store, settings, user_id)
         try:
+            await memory_writes.wait_for_user(user_id)
             await memory_store.ensure_user(user_id, username)
             items = await memory_store.list_memory_items(user_id)
         except MemoryUnavailableError:
@@ -303,6 +340,7 @@ def build_router(
         user_id, username = identity
         language = await _get_user_language(memory_store, settings, user_id)
         try:
+            await memory_writes.wait_for_user(user_id)
             await memory_store.ensure_user(user_id, username)
             profile = await memory_store.get_profile(user_id)
         except MemoryUnavailableError:
@@ -340,6 +378,7 @@ def build_router(
         user_id, username = identity
         language = await _get_user_language(memory_store, settings, user_id)
         try:
+            await memory_writes.wait_for_user(user_id)
             await memory_store.ensure_user(user_id, username)
             await memory_store.clear_history(user_id)
         except MemoryUnavailableError:
@@ -347,6 +386,21 @@ def build_router(
             return
 
         await message.answer(t(language, "clear_done"))
+
+    async def save_automatic_memory(message: Message, user_id: int, user_text: str) -> None:
+        if not await llm_client.should_remember(user_text):
+            return
+
+        profile = await memory_store.get_profile(user_id)
+        memory = await llm_client.extract_memory(
+            user_text,
+            user_context=profile.model_dump_json(include={"facts", "goals", "preferences"}),
+        )
+        await memory_store.apply_memory(user_id, memory)
+        if "language" in memory.preferences:
+            fallback = normalize_language(profile.preferences.get("language"), settings.default_language)
+            language = normalize_language(memory.preferences["language"], fallback)
+            await _set_command_language(message, user_id, language)
 
     @router.message()
     async def chat_handler(message: Message) -> None:
@@ -357,14 +411,15 @@ def build_router(
             await message.answer(t(normalize_language(settings.default_language, "en"), "text_only"))
             return
 
-        natural_forget_query = _natural_forget_query(message.text)
-        if natural_forget_query is not None:
-            await _perform_forget(message, memory_store, settings, natural_forget_query)
-            return
-
+        user_text = message.text
         user_id = message.from_user.id
         username = message.from_user.username
-        language = await _get_user_language(memory_store, settings, user_id)
+        natural_forget_query = _natural_forget_query(user_text)
+        if natural_forget_query is not None:
+            await _perform_forget(message, memory_store, settings, memory_writes, natural_forget_query)
+            return
+
+        language = normalize_language(settings.default_language, "en")
         user_context = ""
         memory_enabled = True
         try:
@@ -375,54 +430,27 @@ def build_router(
             memory_enabled = False
             logger.warning("MongoDB unavailable during chat handling; continuing without memory.")
 
+        if memory_enabled:
+            memory_writes.submit(user_id, lambda: save_automatic_memory(message, user_id, user_text))
+
         try:
-            if memory_enabled:
-                result = await llm_client.generate_reply_with_memory(
-                    message.text,
-                    user_context,
-                    language=language,
-                )
-                reply = result.reply
-                extracted_memory = result.memory
-                logger.info(
-                    "LLM memory extraction for user %s: facts=%s goals=%s preferences=%s topics=%s",
-                    user_id,
-                    len(extracted_memory.facts),
-                    len(extracted_memory.goals),
-                    len(extracted_memory.preferences),
-                    len(extracted_memory.topics),
-                )
-            else:
-                reply = await llm_client.generate_reply(message.text, user_context, language=language)
-                extracted_memory = ExtractedMemory()
+            reply = await llm_client.generate_reply(user_text, user_context, language=language)
         except Exception:
             logger.exception("Failed to generate assistant reply.")
             await message.answer(t(language, "reply_error"))
             return
 
+        final_reply = reply if memory_enabled else reply + "\n\n" + t(language, "memory_suffix")
+        await message.answer(telegram_html_from_markdown(final_reply), parse_mode=ParseMode.HTML)
         if not memory_enabled:
-            final_reply = reply + "\n\n" + t(language, "memory_suffix")
-            await message.answer(telegram_html_from_markdown(final_reply), parse_mode=ParseMode.HTML)
             return
 
         try:
-            await memory_store.apply_memory(user_id, extracted_memory)
             await memory_store.append_conversation(
                 user_id,
-                ConversationTurn(
-                    user_msg=message.text,
-                    bot_response=reply,
-                    topics=extracted_memory.topics,
-                ),
+                ConversationTurn(user_msg=user_text, bot_response=reply),
             )
-            if "language" in extracted_memory.preferences:
-                language = normalize_language(extracted_memory.preferences["language"], language)
-                await _set_command_language(message, user_id, language)
         except MemoryUnavailableError:
-            logger.warning("MongoDB became unavailable while saving memory.")
-            memory_enabled = False
-
-        final_reply = reply if memory_enabled else reply + "\n\n" + t(language, "memory_suffix")
-        await message.answer(telegram_html_from_markdown(final_reply), parse_mode=ParseMode.HTML)
+            logger.warning("MongoDB became unavailable while saving conversation history.")
 
     return router

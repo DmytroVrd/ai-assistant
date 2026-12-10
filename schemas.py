@@ -19,11 +19,6 @@ class ExtractedMemory(BaseModel):
     topics: list[str] = Field(default_factory=list)
 
 
-class AssistantResult(BaseModel):
-    reply: str
-    memory: ExtractedMemory = Field(default_factory=ExtractedMemory)
-
-
 class UserProfile(BaseModel):
     user_id: int
     username: str | None = None

@@ -1,11 +1,13 @@
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from config import Settings
 from db import MemoryUnavailableError, UserMemoryStore, _entry_matches_query, is_name_related_query
-from handlers import _extract_memory_with_fallback
-from llm import parse_assistant_result, parse_extracted_memory
-from schemas import ExtractedMemory
+from handlers import PendingMemoryWrites, _extract_memory_with_fallback, build_router
+from schemas import ExtractedMemory, UserProfile
 
 
 def test_extracted_memory_defaults_to_empty_collections() -> None:
@@ -47,70 +49,93 @@ def test_extracted_memory_validates_structured_llm_output() -> None:
     assert memory.topics == ["AI", "Telegram"]
 
 
-def test_parses_valid_llm_memory_json() -> None:
-    memory = parse_extracted_memory(
-        '{"facts":["User works with Python"],"goals":[],"preferences":{},"topics":["Python"]}'
+def _build_chat_test(llm_client: SimpleNamespace):
+    profile = UserProfile(user_id=123, joined="2026-12-10", facts=["User plays guitar."])
+    store = SimpleNamespace(
+        ensure_user=AsyncMock(),
+        get_profile=AsyncMock(return_value=profile),
+        get_user_context=AsyncMock(return_value="Facts: User plays guitar."),
+        apply_memory=AsyncMock(),
+        append_conversation=AsyncMock(),
+        forget_fact=AsyncMock(return_value={"facts": ["User plays football."], "goals": []}),
     )
-
-    assert memory.facts == ["User works with Python"]
-    assert memory.topics == ["Python"]
-
-
-def test_rejects_invalid_llm_memory_json() -> None:
-    try:
-        parse_extracted_memory('{"facts":{"name":"Dmytro"},"preferences":[]}')
-    except RuntimeError as exc:
-        assert "expected keys" in str(exc)
-    else:
-        raise AssertionError("Invalid structured memory should be rejected.")
+    settings = Settings(TELEGRAM_TOKEN="test-token", GEMINI_API_KEY="test-key")
+    writes = PendingMemoryWrites()
+    router = build_router(store, llm_client, settings, writes)
+    return router.message.handlers[-1].callback, store, writes
 
 
-def test_parses_combined_reply_and_memory() -> None:
-    result = parse_assistant_result(
-        '{"reply":"Football is a great hobby!",'
-        '"memory":{"facts":["The user enjoys playing football."],'
-        '"goals":[],"preferences":{},"topics":["football"]}}'
-    )
-
-    assert result.reply == "Football is a great hobby!"
-    assert result.memory.facts == ["The user enjoys playing football."]
+def _message(text: str) -> SimpleNamespace:
+    return SimpleNamespace(text=text, from_user=SimpleNamespace(id=123, username="dmytro"), answer=AsyncMock())
 
 
-def test_rejects_combined_result_without_reply() -> None:
-    try:
-        parse_assistant_result(
-            '{"memory":{"facts":[],"goals":[],"preferences":{},"topics":[]}}'
+@pytest.mark.parametrize("gate_error", [None, RuntimeError("Gemini unavailable")])
+def test_chat_skips_extraction_when_gate_declines_or_fails(gate_error: Exception | None) -> None:
+    async def scenario() -> None:
+        llm_client = SimpleNamespace(
+            generate_reply=AsyncMock(return_value="Hello!"),
+            should_remember=AsyncMock(return_value=False, side_effect=gate_error),
+            extract_memory=AsyncMock(),
         )
-    except RuntimeError as exc:
-        assert "reply and memory" in str(exc)
-    else:
-        raise AssertionError("Combined assistant result without reply should be rejected.")
+        handle_chat, store, writes = _build_chat_test(llm_client)
+        message = _message("Привіт!")
+
+        await handle_chat(message)
+        await writes.close()
+
+        llm_client.should_remember.assert_awaited_once_with("Привіт!")
+        llm_client.extract_memory.assert_not_awaited()
+        store.apply_memory.assert_not_awaited()
+        store.append_conversation.assert_awaited_once()
+        assert message.answer.await_args.args == ("Hello!",)
+
+    asyncio.run(scenario())
 
 
-def test_rejects_silently_discarded_profile_keys() -> None:
-    try:
-        parse_assistant_result(
-            '{"reply":"Great!","memory":{"facts":[],"goals":[],"preferences":{},'
-            '"topics":["football"],"interests":["football"],"idol":"Ronaldo"}}'
+def test_chat_replies_during_extraction_and_forget_waits_for_the_write() -> None:
+    async def scenario() -> None:
+        extraction_started = asyncio.Event()
+        finish_extraction = asyncio.Event()
+        operations: list[str] = []
+        expected = ExtractedMemory(facts=["User plays football."])
+
+        async def extract_memory(user_text: str, *, user_context: str) -> ExtractedMemory:
+            assert user_text == "Я граю у футбол."
+            assert "User plays guitar." in user_context
+            extraction_started.set()
+            await finish_extraction.wait()
+            return expected
+
+        async def generate_reply(*args, **kwargs) -> str:
+            await extraction_started.wait()
+            return "Клас!"
+
+        llm_client = SimpleNamespace(
+            generate_reply=AsyncMock(side_effect=generate_reply),
+            should_remember=AsyncMock(return_value=True),
+            extract_memory=AsyncMock(side_effect=extract_memory),
         )
-    except RuntimeError as exc:
-        assert "expected keys" in str(exc)
-    else:
-        raise AssertionError("Unexpected profile keys must trigger an LLM repair attempt.")
+        handle_chat, store, writes = _build_chat_test(llm_client)
+        store.apply_memory.side_effect = lambda *args: operations.append("write")
+        store.forget_fact.side_effect = lambda *args: operations.append("forget") or {"facts": [], "goals": []}
+        message = _message("Я граю у футбол.")
 
+        await asyncio.wait_for(handle_chat(message), timeout=2)
+        assert message.answer.await_args.args == ("Клас!",)
+        store.apply_memory.assert_not_awaited()
 
-def test_accepts_multiple_personal_details_as_facts() -> None:
-    result = parse_assistant_result(
-        '{"reply":"Football is a big part of your life.",'
-        '"memory":{"facts":["The user loves playing football.",'
-        '"The user considers Ronaldo an idol."],'
-        '"goals":[],"preferences":{},"topics":["football","Ronaldo"]}}'
-    )
+        forget = asyncio.create_task(handle_chat(_message("forget football")))
+        await asyncio.sleep(0)
+        store.forget_fact.assert_not_awaited()
+        finish_extraction.set()
+        await asyncio.wait_for(forget, timeout=2)
+        await writes.close()
 
-    assert result.memory.facts == [
-        "The user loves playing football.",
-        "The user considers Ronaldo an idol.",
-    ]
+        store.apply_memory.assert_awaited_once_with(123, expected)
+        store.forget_fact.assert_awaited_once_with(123, "football")
+        assert operations == ["write", "forget"]
+
+    asyncio.run(scenario())
 
 
 def test_llm_extraction_result_is_used_directly() -> None:
@@ -135,10 +160,10 @@ def test_llm_extraction_result_is_used_directly() -> None:
     assert result == expected
 
 
-def test_failed_llm_extraction_skips_automatic_memory() -> None:
+def test_failed_llm_extraction_allows_explicit_memory_fallback() -> None:
     class BrokenLLMClient:
         async def extract_memory(self, user_message: str) -> ExtractedMemory:
-            raise RuntimeError("OpenRouter unavailable")
+            raise RuntimeError("Gemini unavailable")
 
     result = asyncio.run(_extract_memory_with_fallback("My name is Dmytro.", BrokenLLMClient()))
 

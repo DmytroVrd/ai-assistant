@@ -2,12 +2,12 @@
 
 [Українська версія](README.uk.md)
 
-Telegram bot built with `aiogram` that answers via `OpenRouter`, stores user context in `MongoDB`, and uses that memory to generate personalized replies.
+Telegram bot built with `aiogram` that replies through Gemini, stores user context in MongoDB, and uses saved facts in later replies.
 
 ## Features
 
-- answers user messages through an LLM
-- stores facts, goals, topics, and short conversation history
+- replies through Gemini while a separate, fast Gemini model checks whether the profile should remember the message
+- stores facts, goals, preferences, topics, and short conversation history
 - uses saved memory in later replies
 - supports `/remember`, `/forget`, `/facts`, `/summary`, `/clear`, `/language`
 - supports both English and Ukrainian bot UI
@@ -17,15 +17,20 @@ Telegram bot built with `aiogram` that answers via `OpenRouter`, stores user con
 
 - Python 3
 - aiogram
-- OpenRouter API
+- Gemini API via the official Google Gen AI SDK
 - MongoDB Atlas / MongoDB
 - pytest
 
 ## Architecture
 
 ```text
-Telegram -> aiogram handlers -> MongoDB context -> OpenRouter -> reply -> MongoDB update
+Telegram -> aiogram -> Gemini reply model + MongoDB context -> Telegram reply
+                   |-> Gemini memory model: should this be remembered?
+                       yes -> Gemini extraction -> MongoDB profile update
+                       no  -> skip the profile update
 ```
+
+In normal chat the reply runs independently of the memory check and extraction. The profile write can finish after the reply arrives. Ordinary turns still go into the bounded conversation history. `/remember` bypasses the check and explicitly saves a fact.
 
 ## Project structure
 
@@ -34,7 +39,7 @@ Telegram -> aiogram handlers -> MongoDB context -> OpenRouter -> reply -> MongoD
 - `handlers.py` — commands and message handling logic
 - `i18n.py` — bot UI translations and command descriptions
 - `db.py` — MongoDB memory backend
-- `llm.py` — OpenRouter client and LLM-based structured memory extraction
+- `llm.py` — Gemini replies, memory decisions, and structured extraction
 - `schemas.py` — Pydantic models
 - `scripts/check_setup.py` — setup smoke test
 - `tests/` — basic tests
@@ -49,8 +54,8 @@ pip install -r requirements.txt
 ```
 
 3. Copy `.env.example` to `.env`.
-4. Fill in your Telegram bot token, OpenRouter key, and MongoDB Atlas connection string.
-5. Run the setup check:
+4. Fill in your Telegram bot token, Gemini API key, and MongoDB Atlas connection string. [Create a Gemini API key](https://aistudio.google.com/apikey)
+5. Run the setup check to verify MongoDB and both Gemini models.
 
 ```bash
 python scripts/check_setup.py
@@ -72,19 +77,18 @@ python main.py
 
 ```env
 TELEGRAM_TOKEN=your-telegram-bot-token
-OPENROUTER_API_KEY=your-openrouter-api-key
-OPENROUTER_MODEL=openai/gpt-oss-120b:free
+GEMINI_API_KEY=your-gemini-api-key
 MONGODB_URI=mongodb+srv://USERNAME:PASSWORD@cluster0.example.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0
 MONGODB_DB=telegram_ai_assistant
 MONGODB_USERS_COLLECTION=users
 MONGODB_TIMEOUT_MS=5000
-APP_NAME=telegram-ai-assistant
-OPENROUTER_SITE_URL=https://github.com/DmytroVrd/ai-assistant
 DEFAULT_LANGUAGE=en
 DEFAULT_TONE=friendly
 HISTORY_WINDOW=20
 REQUEST_TIMEOUT_SECONDS=45
 ```
+
+Set `GEMINI_REPLY_MODEL` and `GEMINI_MEMORY_MODEL` to override the default reply and memory models listed in [`.env.example`](.env.example).
 
 ## MongoDB Atlas notes
 
@@ -114,11 +118,11 @@ Each Telegram user gets a separate MongoDB document keyed by their Telegram user
 Typical flow:
 
 1. The user starts the bot with `/start`
-2. Stores a fact with `/remember`
-3. The bot writes that fact into MongoDB
-4. On the next question, the bot answers using the saved context
-5. `/facts` and `/summary` show what was stored
-6. `/language uk` switches the bot UI to Ukrainian
+2. Send `I enjoy playing chess` as a regular message.
+3. The bot replies, and the memory model saves the fact in the background.
+4. After the write finishes, `/facts` shows the saved fact. Ask `What game do I enjoy?` to see it used in a reply.
+5. Send `/remember I am learning Python` to explicitly save another fact.
+6. `/language uk` switches the bot UI to Ukrainian.
 
 ## Screenshots
 
@@ -179,8 +183,8 @@ python -m pytest
 ## What this project demonstrates
 
 - Telegram Bot API integration with `aiogram`
-- LLM integration through OpenRouter
-- structured LLM extraction of facts, goals, preferences, and topics
+- Gemini API integration through the Google Gen AI SDK
+- background memory decisions and structured extraction of facts, goals, preferences, and topics
 - bilingual bot UX with memory-backed preferences
 - MongoDB-backed user context storage isolated per Telegram user
 - product-oriented AI logic beyond a single chat completion call

@@ -2,12 +2,12 @@
 
 [English version](README.md)
 
-Телеграм-бот на `aiogram`, який відповідає через `OpenRouter`, зберігає контекст користувача в `MongoDB` і використовує цю пам'ять для персоналізованих відповідей.
+Telegram-бот на `aiogram`, який відповідає через Gemini, зберігає контекст користувача в MongoDB і використовує збережені факти в наступних відповідях.
 
 ## Що вміє
 
-- відповідає на повідомлення через LLM
-- запам'ятовує факти, цілі, теми та коротку історію діалогу
+- відповідає через Gemini, поки окрема швидка модель Gemini вирішує, чи варто зберегти інформацію з повідомлення в профіль
+- запам'ятовує факти, цілі, уподобання, теми та коротку історію діалогу
 - використовує пам'ять у наступних відповідях
 - підтримує `/remember`, `/forget`, `/facts`, `/summary`, `/clear`, `/language`
 - має англійський і український інтерфейс бота
@@ -17,15 +17,20 @@
 
 - Python 3
 - aiogram
-- OpenRouter API
+- Gemini API через офіційний Google Gen AI SDK
 - MongoDB Atlas / MongoDB
 - pytest
 
 ## Архітектура
 
 ```text
-Telegram -> aiogram handlers -> MongoDB context -> OpenRouter -> reply -> MongoDB update
+Telegram -> aiogram -> модель відповіді Gemini + контекст із MongoDB -> відповідь у Telegram
+                   |-> модель пам'яті Gemini: чи варто це запам'ятати?
+                       так -> витягування даних через Gemini -> оновлення профілю в MongoDB
+                       ні  -> пропустити оновлення профілю
 ```
+
+У звичайному чаті відповідь формується незалежно від перевірки й витягування пам'яті. Запис у профіль може завершитися вже після відповіді. Звичайні репліки й далі зберігаються в короткій історії діалогу. Команда `/remember` зберігає факт явно та оминає перевірку.
 
 ## Структура проекту
 
@@ -34,7 +39,7 @@ Telegram -> aiogram handlers -> MongoDB context -> OpenRouter -> reply -> MongoD
 - `handlers.py` — логіка команд і обробка повідомлень
 - `i18n.py` — переклади інтерфейсу та описів команд
 - `db.py` — робота з MongoDB та пам'яттю
-- `llm.py` — клієнт OpenRouter та структуроване витягування пам'яті через LLM
+- `llm.py` — відповіді через Gemini, перевірка доцільності запису та структуроване витягування даних
 - `schemas.py` — Pydantic-моделі
 - `scripts/check_setup.py` — швидка перевірка конфігурації
 - `tests/` — базові тести
@@ -49,8 +54,8 @@ pip install -r requirements.txt
 ```
 
 3. Скопіюй `.env.example` у `.env`.
-4. Заповни токен Telegram-бота, ключ OpenRouter і рядок підключення до MongoDB Atlas.
-5. Перевір налаштування:
+4. Заповни токен Telegram-бота, ключ Gemini API і рядок підключення до MongoDB Atlas. [Створити ключ Gemini API](https://aistudio.google.com/apikey)
+5. Запусти перевірку MongoDB та обох моделей Gemini.
 
 ```bash
 python scripts/check_setup.py
@@ -66,19 +71,18 @@ python main.py
 
 ```env
 TELEGRAM_TOKEN=your-telegram-bot-token
-OPENROUTER_API_KEY=your-openrouter-api-key
-OPENROUTER_MODEL=openai/gpt-oss-120b:free
+GEMINI_API_KEY=your-gemini-api-key
 MONGODB_URI=mongodb+srv://USERNAME:PASSWORD@cluster0.example.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0
 MONGODB_DB=telegram_ai_assistant
 MONGODB_USERS_COLLECTION=users
 MONGODB_TIMEOUT_MS=5000
-APP_NAME=telegram-ai-assistant
-OPENROUTER_SITE_URL=https://github.com/DmytroVrd/ai-assistant
 DEFAULT_LANGUAGE=en
 DEFAULT_TONE=friendly
 HISTORY_WINDOW=20
 REQUEST_TIMEOUT_SECONDS=45
 ```
+
+У `GEMINI_REPLY_MODEL` і `GEMINI_MEMORY_MODEL` можна вказати власні моделі відповіді й пам'яті. Типові значення наведені в [`.env.example`](.env.example).
 
 ## MongoDB Atlas
 
@@ -108,11 +112,11 @@ REQUEST_TIMEOUT_SECONDS=45
 Типовий сценарій:
 
 1. Користувач запускає `/start`
-2. Зберігає факт через `/remember`
-3. Бот записує факт у MongoDB
-4. На наступне питання бот відповідає вже з урахуванням контексту
-5. Через `/facts` або `/summary` можна побачити, що саме збережено
-6. Через `/language uk` або `/language en` можна перемикати мову інтерфейсу
+2. Надішли звичайне повідомлення `Я люблю грати в шахи`.
+3. Бот відповість, а модель пам'яті збереже факт у фоні.
+4. Після запису `/facts` покаже збережений факт. Запитай `У яку гру я люблю грати?`, щоб побачити, як бот використовує його у відповіді.
+5. Надішли `/remember Я вивчаю Python`, щоб явно зберегти ще один факт.
+6. Через `/language uk` або `/language en` можна перемикати мову інтерфейсу.
 
 ## Скріншоти
 
@@ -173,8 +177,8 @@ python -m pytest
 ## Що демонструє проект
 
 - інтеграцію Telegram Bot API через `aiogram`
-- роботу з LLM через OpenRouter
-- структуроване витягування фактів, цілей, преференцій і тем через LLM
+- інтеграцію Gemini API через Google Gen AI SDK
+- фонову перевірку доцільності запису та структуроване витягування фактів, цілей, уподобань і тем
 - двомовний UX бота з пам'яттю та преференціями
 - зберігання контексту користувача в MongoDB окремо для кожного Telegram user id
 - продуктову логіку навколо AI-асистента, а не просто один API-виклик

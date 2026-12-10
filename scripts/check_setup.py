@@ -3,86 +3,83 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from config import get_settings
-from db import MemoryUnavailableError, UserMemoryStore
-from llm import OpenRouterClient
+from config import Settings, get_settings
+from db import UserMemoryStore
+from llm import GeminiClient
 
 
-def mask_mongodb_uri(uri: str) -> str:
-    parsed = urlsplit(uri)
-    if not parsed.netloc or "@" not in parsed.netloc:
-        return uri
-
-    _, host = parsed.netloc.rsplit("@", 1)
-    return urlunsplit((parsed.scheme, f"<credentials>@{host}", parsed.path, parsed.query, parsed.fragment))
-
-
-async def check_mongodb() -> tuple[bool, str]:
-    settings = get_settings()
-    store = UserMemoryStore(settings)
+async def check_mongodb(settings: Settings) -> bool:
     try:
-        await store.ping()
-        return True, "MongoDB connection OK"
-    except MemoryUnavailableError as exc:
-        return False, f"MongoDB check failed: {exc}"
-    finally:
-        store.close()
-
-
-async def check_openrouter() -> tuple[bool, str]:
-    settings = get_settings()
-    client = OpenRouterClient(settings)
-    try:
-        reply = await client.generate_reply(
-            "Reply with one short greeting in Ukrainian.",
-            "No saved context yet.",
-        )
-        preview = reply.encode("ascii", "backslashreplace").decode("ascii")
+        store = UserMemoryStore(settings)
         try:
-            memory = await client.extract_memory(
-                "Мене звати Дмитро, мені 17 років. Я хочу вивчити AI і Python."
-            )
-            details = (
-                f"memory facts={len(memory.facts)} goals={len(memory.goals)} "
-                f"topics={len(memory.topics)}"
-            )
-        except Exception as exc:
-            details = f"memory extraction fallback will be used ({type(exc).__name__})"
-        return True, f"OpenRouter reply OK: {preview[:80]} | {details}"
+            await store.ping()
+        finally:
+            store.close()
     except Exception as exc:
-        return False, f"OpenRouter check failed: {type(exc).__name__}: {exc}"
-    finally:
-        await client.close()
+        print(f"MongoDB check failed ({type(exc).__name__}).")
+        return False
+
+    print("MongoDB connection OK.")
+    return True
 
 
-async def main() -> None:
-    settings = get_settings()
-    print("Loaded settings:")
-    print(f"- OPENROUTER_MODEL={settings.openrouter_model}")
-    print(f"- MONGODB_URI={mask_mongodb_uri(settings.mongodb_uri)}")
-    print(f"- MONGODB_DB={settings.mongodb_db}")
-    print(f"- MONGODB_USERS_COLLECTION={settings.mongodb_users_collection}")
+async def check_gemini(settings: Settings) -> bool:
+    stage = "client initialization"
+    try:
+        client = GeminiClient(settings)
+        try:
+            stage = "reply"
+            await client.generate_reply("Say hello in one sentence.", "", language="uk")
+            print("Gemini reply OK.")
 
-    mongo_ok, mongo_message = await check_mongodb()
-    openrouter_ok, openrouter_message = await check_openrouter()
+            stage = "memory decision"
+            example = "I enjoy playing chess."
+            if await client.should_remember("What is 2 + 2?"):
+                print("Gemini memory check marked an ordinary question for saving.")
+                return False
+            if not await client.should_remember(example):
+                print("Gemini memory check skipped a clear personal interest.")
+                return False
+            print("Gemini memory decision OK.")
 
-    print()
-    print(mongo_message)
-    print(openrouter_message)
+            stage = "memory extraction"
+            memory = await client.extract_memory(example)
+            if not memory.facts:
+                print("Gemini memory extraction returned no facts for a clear personal interest.")
+                return False
+            print("Gemini memory extraction OK.")
+        finally:
+            await client.close()
+    except Exception as exc:
+        code = getattr(exc, "code", None)
+        status = f", HTTP {code}" if isinstance(code, int) else ""
+        print(f"Gemini {stage} check failed ({type(exc).__name__}{status}).")
+        return False
 
-    if mongo_ok and openrouter_ok:
-        print("\nSetup looks good. Memory should work after you restart the bot.")
-    elif openrouter_ok:
-        print("\nAI replies work, but MongoDB storage is unavailable.")
-    else:
-        print("\nSetup is incomplete. Fix the failed checks above.")
+    return True
+
+
+async def main() -> int:
+    try:
+        settings = get_settings()
+    except RuntimeError as exc:
+        print(exc)
+        return 1
+
+    print(f"Gemini models: reply={settings.gemini_reply_model}, memory={settings.gemini_memory_model}")
+    mongo_ok, gemini_ok = await asyncio.gather(check_mongodb(settings), check_gemini(settings))
+    if mongo_ok and gemini_ok:
+        print("MongoDB and Gemini are ready.")
+        return 0
+
+    print("Setup is incomplete. Fix the failed checks above.")
+    return 1
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    sys.exit(asyncio.run(main()))

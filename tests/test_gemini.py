@@ -1,0 +1,118 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+from google import genai
+from google.genai import types
+
+from config import Settings
+from llm import GeminiClient
+from schemas import ExtractedMemory
+
+
+@pytest.fixture
+def gemini_transport(monkeypatch):
+    requests = []
+    replies = []
+    real_client = genai.Client
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{
+                    "content": {"role": "model", "parts": [{"text": replies.pop(0)}]},
+                    "finishReason": "STOP",
+                }],
+            },
+        )
+
+    def client(*, api_key, vertexai, http_options: types.HttpOptions):
+        transport = httpx.MockTransport(respond)
+        http_options.httpx_async_client = httpx.AsyncClient(transport=transport)
+        return real_client(api_key=api_key, vertexai=vertexai, http_options=http_options)
+
+    monkeypatch.setattr(genai, "Client", client)
+    return requests, replies
+
+
+def test_gemini_uses_configured_reply_and_memory_models(gemini_transport) -> None:
+    requests, replies = gemini_transport
+    replies.extend([
+        "Вітаю!",
+        '{"should_remember":false}',
+        '{"should_remember":true}',
+        json.dumps({
+            "facts": ["The user plays football.", "The user likes music."],
+            "goals": ["Learn to play guitar."],
+            "preferences": [{"key": "answer_style", "value": "short"}],
+            "topics": ["football", "music"],
+        }),
+    ])
+    settings = Settings(
+        TELEGRAM_TOKEN="test-bot",
+        GEMINI_API_KEY="test-gemini",
+        GEMINI_REPLY_MODEL="gemini-test-reply",
+        GEMINI_MEMORY_MODEL="gemini-test-memory",
+    )
+
+    async def exercise() -> ExtractedMemory:
+        client = GeminiClient(settings)
+        try:
+            assert await client.generate_reply("Привіт", "", language="uk") == "Вітаю!"
+            assert await client.should_remember("Привіт") is False
+            message = "Люблю футбол та музику. Хочу навчитися грати на гітарі. Відповідай коротко."
+            assert await client.should_remember(message) is True
+            return await client.extract_memory(message, user_context="Saved preferences: none")
+        finally:
+            await client.close()
+
+    assert asyncio.run(exercise()) == ExtractedMemory(
+        facts=["The user plays football.", "The user likes music."],
+        goals=["Learn to play guitar."],
+        preferences={"answer_style": "short"},
+        topics=["football", "music"],
+    )
+    reply, rejected_gate, accepted_gate, extraction = requests
+    assert reply.url.path.endswith("/gemini-test-reply:generateContent")
+    for request in (rejected_gate, accepted_gate, extraction):
+        assert request.url.path.endswith("/gemini-test-memory:generateContent")
+        config = json.loads(request.content)["generationConfig"]
+        assert config["responseMimeType"] == "application/json"
+        assert config["responseJsonSchema"]["type"] == "object"
+    assert "responseMimeType" not in json.loads(reply.content).get("generationConfig", {})
+
+
+@pytest.mark.parametrize("payload", ['{"should_remember":"true"}', "{}", "not JSON"])
+def test_gemini_gate_rejects_invalid_structured_output(gemini_transport, payload: str) -> None:
+    _, replies = gemini_transport
+    replies.append(payload)
+    settings = Settings(TELEGRAM_TOKEN="test-bot", GEMINI_API_KEY="test-gemini")
+
+    async def exercise() -> None:
+        client = GeminiClient(settings)
+        try:
+            with pytest.raises(ValueError):
+                await client.should_remember("My name is Dmytro.")
+        finally:
+            await client.close()
+
+    asyncio.run(exercise())
+
+
+def test_gemini_rejects_an_unsafe_preference_key(gemini_transport) -> None:
+    _, replies = gemini_transport
+    replies.append('{"facts":[],"goals":[],"preferences":[{"key":"language.test","value":"uk"}],"topics":[]}')
+    settings = Settings(TELEGRAM_TOKEN="test-bot", GEMINI_API_KEY="test-gemini")
+
+    async def exercise() -> None:
+        client = GeminiClient(settings)
+        try:
+            with pytest.raises(ValueError, match="Preference keys must be lowercase identifiers"):
+                await client.extract_memory("Please remember that I prefer Ukrainian.")
+        finally:
+            await client.close()
+
+    asyncio.run(exercise())
