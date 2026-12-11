@@ -21,6 +21,26 @@ Both `GEMINI_REPLY_MODEL` and `GEMINI_MEMORY_MODEL` default to `gemini-3.5-flash
 
 For MongoDB Atlas, use your full `mongodb+srv://...` connection string and allow your current IP in Atlas Network Access. Update the allowlist if your IP changes.
 
+## Run with Docker Compose
+
+Start Docker Desktop and keep your bot settings in the root `.env` file. Stop any bot instance using the same Telegram token before starting the container.
+
+Build the image and verify Gemini and Atlas from inside it.
+
+```sh
+docker compose build bot
+docker compose run --rm bot python scripts/check_setup.py
+```
+
+Once the checks pass, start the bot and follow its logs.
+
+```sh
+docker compose up -d bot
+docker compose logs -f bot
+```
+
+Press `Ctrl+C` to exit the log view. Run `docker compose down` to stop the bot. The container uses the configured Atlas database, and Telegram polling works without a published port. For a server deployment, add that server's outbound IP to the Atlas allowlist.
+
 ## Commands
 
 | Command | Action |
@@ -41,4 +61,3 @@ To try automatic memory, send `I enjoy playing chess`. Once the background write
 - [app/handlers.py](app/handlers.py) handles Telegram messages and commands.
 - [app/llm.py](app/llm.py) handles Gemini replies, memory decisions, and structured extraction.
 - [app/db.py](app/db.py) handles MongoDB profiles and conversation history.
-
