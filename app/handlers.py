@@ -16,6 +16,7 @@ from .intents import is_memory_request, is_vague_forget, mentions_memory
 from .llm import GeminiClient
 from .messages import text
 from .schemas import ConversationTurn, UserProfile
+from .summary import render_summary
 
 
 logger = logging.getLogger(__name__)
@@ -145,22 +146,8 @@ def build_router(
             await message.answer(text("summary_offline"))
             return
 
-        none_text = text("summary_none")
-        preferences_value = (
-            ", ".join(f"{key}={value}" for key, value in profile.preferences.items())
-            if profile.preferences
-            else none_text
-        )
-        lines = [
-            text("summary_title"),
-            text("summary_username", username=profile.username) if profile.username else text("summary_username_empty"),
-            text("summary_goals", value=", ".join(profile.goals) if profile.goals else none_text),
-            text("summary_facts", value=", ".join(profile.facts) if profile.facts else none_text),
-            text("summary_preferences", value=preferences_value),
-            text("summary_topics", value=", ".join(profile.last_topics) if profile.last_topics else none_text),
-            text("summary_messages", value=profile.messages_count),
-        ]
-        await message.answer("\n".join(lines))
+        for part in render_summary(profile):
+            await message.answer(part)
 
     @router.message(Command("clear"))
     async def clear_handler(message: Message) -> None:
