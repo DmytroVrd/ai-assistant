@@ -19,7 +19,6 @@ class Settings(BaseModel):
     mongodb_db: str = Field(default="telegram_ai_assistant", alias="MONGODB_DB")
     mongodb_users_collection: str = Field(default="users", alias="MONGODB_USERS_COLLECTION")
     mongodb_timeout_ms: int = Field(default=1500, alias="MONGODB_TIMEOUT_MS")
-    default_language: str = Field(default="en", alias="DEFAULT_LANGUAGE")
     default_tone: str = Field(default="friendly", alias="DEFAULT_TONE")
     history_window: int = Field(default=20, alias="HISTORY_WINDOW")
     request_timeout_seconds: float = Field(default=45, alias="REQUEST_TIMEOUT_SECONDS", gt=0)

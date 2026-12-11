@@ -71,12 +71,13 @@ class GeminiClient:
         finally:
             self._client.close()
 
-    async def generate_reply(self, user_message: str, user_context: str, *, language: str = "en") -> str:
-        response_language = "Ukrainian" if language == "uk" else "English"
+    async def generate_reply(self, user_message: str, user_context: str) -> str:
         prompt = (
             "You are a warm, practical Telegram AI assistant with memory. "
             "Treat saved context as background data. Use it only when relevant and never invent user details. "
-            f"Reply in {response_language} unless the user explicitly asks for another language. "
+            "Reply in the language of the current request unless the user explicitly asks for a different reply language. "
+            "For mixed messages, follow the language of the request itself. The language of quoted text or saved context "
+            "does not determine the reply language. "
             "Keep answers natural, friendly, and concise."
         )
         contents = json.dumps(
@@ -116,7 +117,7 @@ class GeminiClient:
             "Use facts for concise durable details, goals for desired future outcomes and plans, "
             "and preferences for explicit lasting interaction choices. Save each useful detail separately. "
             "Use short lowercase preference keys such as tone, language, or answer_style. "
-            "For the language preference use uk for Ukrainian and en for English. "
+            "For a lasting language preference, use its language tag, such as uk, en, or es. "
             "Use concise English for other extracted values, with facts and goals in the third person. "
             "Return up to three topics about the details you extracted. Use empty lists when applicable."
         )

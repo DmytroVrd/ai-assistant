@@ -3,10 +3,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from aiogram.types import BotCommandScopeChat
 
-from app.config import Settings
 from app.db import MemoryUnavailableError, UserMemoryStore, _entry_matches_query, is_name_related_query
 from app.handlers import PendingMemoryWrites, _extract_memory_with_fallback, build_router
+from app.messages import command_definitions
 from app.schemas import ExtractedMemory, UserProfile
 
 
@@ -59,14 +60,29 @@ def _build_chat_test(llm_client: SimpleNamespace):
         append_conversation=AsyncMock(),
         forget_fact=AsyncMock(return_value={"facts": ["User plays football."], "goals": []}),
     )
-    settings = Settings(TELEGRAM_TOKEN="test-token", GEMINI_API_KEY="test-key")
     writes = PendingMemoryWrites()
-    router = build_router(store, llm_client, settings, writes)
+    router = build_router(store, llm_client, writes)
     return router.message.handlers[-1].callback, store, writes
 
 
 def _message(text: str) -> SimpleNamespace:
     return SimpleNamespace(text=text, from_user=SimpleNamespace(id=123, username="dmytro"), answer=AsyncMock())
+
+
+def test_start_resets_legacy_chat_menu_to_the_english_default() -> None:
+    store = SimpleNamespace(ensure_user=AsyncMock())
+    router = build_router(store, SimpleNamespace(), PendingMemoryWrites())
+    message = _message("/start")
+    message.chat = SimpleNamespace(type="private", id=123)
+    message.bot = SimpleNamespace(delete_my_commands=AsyncMock())
+
+    asyncio.run(router.message.handlers[0].callback(message))
+
+    message.bot.delete_my_commands.assert_awaited_once_with(scope=BotCommandScopeChat(chat_id=123))
+    welcome = message.answer.await_args.args[0]
+    assert "Hi!" in welcome
+    assert "/language" not in welcome
+    assert "language" not in {command.command for command in command_definitions()}
 
 
 @pytest.mark.parametrize("gate_error", [None, RuntimeError("Gemini unavailable")])

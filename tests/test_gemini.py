@@ -61,7 +61,7 @@ def test_gemini_uses_configured_reply_and_memory_models(gemini_transport) -> Non
     async def exercise() -> ExtractedMemory:
         client = GeminiClient(settings)
         try:
-            assert await client.generate_reply("Привіт", "", language="uk") == "Вітаю!"
+            assert await client.generate_reply("Привіт", "Saved preference: language=en") == "Вітаю!"
             assert await client.should_remember("Привіт") is False
             message = "Люблю футбол та музику. Хочу навчитися грати на гітарі. Відповідай коротко."
             assert await client.should_remember(message) is True
@@ -82,7 +82,11 @@ def test_gemini_uses_configured_reply_and_memory_models(gemini_transport) -> Non
         config = json.loads(request.content)["generationConfig"]
         assert config["responseMimeType"] == "application/json"
         assert config["responseJsonSchema"]["type"] == "object"
-    assert "responseMimeType" not in json.loads(reply.content).get("generationConfig", {})
+    reply_payload = json.loads(reply.content)
+    assert "responseMimeType" not in reply_payload.get("generationConfig", {})
+    instruction = reply_payload["systemInstruction"]["parts"][0]["text"]
+    assert "language of the current request" in instruction
+    assert "explicitly asks for a different reply language" in instruction
 
 
 @pytest.mark.parametrize("payload", ['{"should_remember":"true"}', "{}", "not JSON"])

@@ -87,7 +87,6 @@ class UserMemoryStore:
                     "goals": [],
                     "facts": [],
                     "preferences": {
-                        "language": self._settings.default_language,
                         "tone": self._settings.default_tone,
                     },
                     "conversation_history": [],

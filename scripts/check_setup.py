@@ -34,7 +34,7 @@ async def check_gemini(settings: Settings) -> bool:
         client = GeminiClient(settings)
         try:
             stage = "reply"
-            await client.generate_reply("Say hello in one sentence.", "", language="uk")
+            await client.generate_reply("Привітайся одним реченням.", "")
             print("Gemini reply OK.")
 
             stage = "memory decision"

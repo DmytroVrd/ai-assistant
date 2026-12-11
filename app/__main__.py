@@ -11,18 +11,14 @@ from aiogram.fsm.strategy import FSMStrategy
 from .config import get_settings
 from .db import UserMemoryStore
 from .handlers import PendingMemoryWrites, build_router
-from .i18n import command_definitions, normalize_language
 from .llm import GeminiClient
+from .messages import command_definitions
 
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
 )
-
-
-async def setup_bot_commands(bot: Bot, language: str) -> None:
-    await bot.set_my_commands(command_definitions(language))
 
 
 async def run() -> None:
@@ -36,9 +32,9 @@ async def run() -> None:
     llm_client = GeminiClient(settings)
     memory_writes = PendingMemoryWrites()
 
-    dispatcher.include_router(build_router(memory_store, llm_client, settings, memory_writes))
+    dispatcher.include_router(build_router(memory_store, llm_client, memory_writes))
     try:
-        await setup_bot_commands(bot, normalize_language(settings.default_language, "en"))
+        await bot.set_my_commands(command_definitions())
         await dispatcher.start_polling(bot, close_bot_session=False)
     finally:
         try:
