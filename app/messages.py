@@ -6,26 +6,23 @@ MESSAGES = {
     "start_online": (
         "Hi! I am an AI assistant with memory.\n"
         "I can answer questions, remember facts about you, and use them in later replies.\n\n"
-        "Commands: /remember, /forget, /facts, /summary, /clear"
+        "Say ‘Remember that I play chess’ or ‘Remove my saved city from memory’.\n"
+        "Commands: /facts, /summary, /clear"
     ),
     "start_offline": (
         "Hi! I am an AI assistant with memory.\n"
         "Memory storage is currently unavailable, so I can still chat with you, "
         "but I cannot save new facts until MongoDB is back.\n\n"
-        "Commands: /remember, /forget, /facts, /summary, /clear"
+        "Commands: /facts, /summary, /clear"
     ),
-    "remember_example": "Example: /remember I have been studying Python for 3 months",
+    "remember_clarify": "Which detail would you like me to remember?",
     "remember_saved": "Saved. I will keep that in mind in future replies.",
-    "remember_offline": "Memory storage is temporarily unavailable. I cannot save anything right now.",
     "memory_request_failed": "I could not verify that memory request. Please try again in a moment.",
     "memory_request_clarify": "Do you want to drop the topic or remove a specific saved detail?",
+    "memory_request_stale": "Your saved details changed. Please ask me again so I can find the right item.",
+    "memory_removed": "I removed that saved detail and reset the active chat context.",
     "topic_dropped": "We can leave that topic there.",
-    "forget_example": "Example: /forget Python or /forget name",
-    "forget_done_with_details": "Done, I removed this from memory:\n{details}",
-    "forget_done": "Done, I removed it from memory.",
-    "forget_name_missing": "I could not find a saved name in memory.",
-    "forget_no_match": "I could not find matching facts or goals in memory.",
-    "forget_offline": "Memory storage is temporarily unavailable. I cannot update memory right now.",
+    "legacy_memory_help": "Use a message such as ‘Remember that I play chess’ or ‘Remove my saved city from memory’.",
     "facts_title": "Here is what is currently stored in memory:",
     "facts_section": "- Facts:",
     "facts_empty": "- Facts: nothing saved yet",
@@ -48,8 +45,6 @@ MESSAGES = {
     "reply_error": "I could not get a reply from Gemini. Please try again shortly.",
     "memory_suffix": "[Memory is temporarily unavailable.]",
     "commands_start": "Start the bot and show help",
-    "commands_remember": "Save a fact about you",
-    "commands_forget": "Remove a fact from memory",
     "commands_facts": "Show stored facts and goals",
     "commands_summary": "Show what the bot remembers",
     "commands_clear": "Clear chat history",
@@ -63,5 +58,5 @@ def text(key: str, **kwargs: object) -> str:
 def command_definitions() -> list[BotCommand]:
     return [
         BotCommand(command=command, description=text(f"commands_{command}"))
-        for command in ("start", "remember", "forget", "facts", "summary", "clear")
+        for command in ("start", "facts", "summary", "clear")
     ]

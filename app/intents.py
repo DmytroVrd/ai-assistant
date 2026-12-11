@@ -53,3 +53,21 @@ _DIRECT_REQUEST = re.compile(
 def is_memory_request(message: str) -> bool:
     normalized = message.lstrip().lstrip("¿¡").casefold().replace("’", "'").replace("ʼ", "'")
     return _DIRECT_REQUEST.match(normalized) is not None
+
+
+def is_vague_forget(message: str) -> bool:
+    normalized = message.strip().casefold().strip(" .,!?¿¡")
+    return re.fullmatch(
+        r"(?:(?:please|будь ласка|por favor|proszę)[ ,]+)?"
+        r"(?:forget (?:it|this|that)|забудь це|olvídalo|olvida (?:eso|esto)|zapomnij o tym)"
+        r"(?:[ ,]+(?:please|будь ласка|por favor|proszę))?",
+        normalized,
+    ) is not None
+
+
+def mentions_memory(message: str) -> bool:
+    return re.search(
+        r"\b(?:saved|stored|remember(?:ed)?|memory|пам['’]?ят\w*|збереж\w*|memoria|guardad\w*|pamię\w*)\b",
+        message,
+        re.IGNORECASE,
+    ) is not None

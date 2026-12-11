@@ -40,7 +40,6 @@ class UserProfile(BaseModel):
     current_city: str | None = None
     preferences: dict[str, str] = Field(default_factory=dict)
     conversation_history: list[ConversationTurn] = Field(default_factory=list)
-    summary: str = ""
     last_topics: list[str] = Field(default_factory=list)
     messages_count: int = 0
     context_start_message_count: int | None = None

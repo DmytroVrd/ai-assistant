@@ -10,37 +10,6 @@ from .config import Settings
 from .facts import city_fact, update_city_facts
 from .schemas import ConversationTurn, ExtractedMemory, UserProfile
 
-NAME_QUERY_MARKERS = (
-    "\u0456\u043c'\u044f",
-    "\u0456\u043c\u044f",
-    "\u0437\u0432\u0430\u0442\u0438",
-    "\u044f\u043a \u043c\u0435\u043d\u0435 \u0437\u0432\u0430\u0442\u0438",
-    "name",
-)
-
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def is_name_related_query(query: str) -> bool:
-    lowered = query.casefold().strip()
-    return any(marker in lowered for marker in NAME_QUERY_MARKERS)
-
-
-def _entry_matches_query(entry: str, query: str, *, name_related: bool) -> bool:
-    lowered_entry = entry.casefold()
-    lowered_query = query.casefold().strip()
-
-    if name_related and ("name is" in lowered_entry or "\u0437\u0432\u0430\u0442\u0438" in lowered_entry):
-        return True
-
-    if not lowered_query:
-        return False
-
-    return lowered_query in lowered_entry or lowered_entry in lowered_query
-
-
 class MemoryUnavailableError(RuntimeError):
     pass
 
@@ -72,21 +41,20 @@ class UserMemoryStore:
             raise MemoryUnavailableError("MongoDB is unavailable.") from exc
 
     def _ensure_user_sync(self, user_id: int, username: str | None) -> None:
-        joined = _utc_now().date().isoformat()
+        created_at = datetime.now(timezone.utc)
         self._collection.update_one(
             {"_id": user_id},
             {
                 "$setOnInsert": {
                     "_id": user_id,
-                    "joined": joined,
-                    "created_at": _utc_now(),
+                    "joined": created_at.date().isoformat(),
+                    "created_at": created_at,
                     "goals": [],
                     "facts": [],
                     "preferences": {
                         "tone": self._settings.default_tone,
                     },
                     "conversation_history": [],
-                    "summary": "",
                     "last_topics": [],
                     "messages_count": 0,
                 },
@@ -113,8 +81,6 @@ class UserMemoryStore:
         profile = await self.get_profile(user_id)
 
         lines: list[str] = []
-        if profile.summary:
-            lines.append(f"Summary: {profile.summary}")
         if profile.goals:
             lines.append("Goals: " + "; ".join(profile.goals))
         if profile.facts:
@@ -162,7 +128,6 @@ class UserMemoryStore:
             result = self._collection.update_one({"_id": user_id}, update)
             if result.matched_count != 1:
                 raise MemoryUnavailableError("User memory document disappeared before it could be updated.")
-        self._refresh_summary_sync(user_id)
 
     def _update_city_sync(
         self, user_id: int, city: str, new_facts: list[str], update: dict[str, dict[str, object]],
@@ -186,43 +151,44 @@ class UserMemoryStore:
                 return
         raise MemoryUnavailableError("Could not update the current city on a recent profile snapshot.")
 
-    async def save_explicit_fact(self, user_id: int, fact: str) -> None:
-        normalized = fact.strip()
-        if not normalized:
-            return
+    async def delete_saved_item(self, user_id: int, profile: UserProfile, target: str) -> bool:
         try:
-            await asyncio.to_thread(
-                self._collection.update_one,
-                {"_id": user_id},
-                {"$addToSet": {"facts": normalized}},
-            )
-            await asyncio.to_thread(self._refresh_summary_sync, user_id)
+            return await asyncio.to_thread(self._delete_saved_item_sync, user_id, profile, target)
         except PyMongoError as exc:
             raise MemoryUnavailableError("MongoDB is unavailable.") from exc
 
-    async def forget_fact(self, user_id: int, query: str) -> dict[str, list[str]]:
-        try:
-            removed = await asyncio.to_thread(self._forget_fact_sync, user_id, query)
-            await asyncio.to_thread(self._refresh_summary_sync, user_id)
-            return removed
-        except PyMongoError as exc:
-            raise MemoryUnavailableError("MongoDB is unavailable.") from exc
+    def _delete_saved_item_sync(self, user_id: int, profile: UserProfile, target: str) -> bool:
+        if profile.user_id != user_id:
+            return False
+        kind, _, key = target.partition(":")
+        unset = {"summary": ""}
+        selector: dict[str, object] = {
+            "_id": user_id,
+            "messages_count": profile.messages_count or {"$in": [0, None]},
+        }
+        updates: dict[str, object] = {"context_start_message_count": profile.messages_count, "last_topics": []}
+        if kind == "preference" and key in profile.preferences:
+            selector["preferences"] = profile.preferences
+            updates["preferences"] = {name: value for name, value in profile.preferences.items() if name != key}
+        elif kind in {"fact", "goal"} and key.isascii() and key.isdecimal() and len(key) <= 9:
+            field = "facts" if kind == "fact" else "goals"
+            values = profile.facts if kind == "fact" else profile.goals
+            index = int(key)
+            if str(index) != key or index >= len(values):
+                return False
+            selected = values[index]
+            selector[field] = values
+            updates[field] = [value for value in values if value != selected]
+            if kind == "fact":
+                selector["current_city"] = profile.current_city
+                if profile.current_city and selected == city_fact(profile.current_city):
+                    unset["current_city"] = ""
+        else:
+            return False
 
-    def _forget_fact_sync(self, user_id: int, query: str) -> dict[str, list[str]]:
-        document = self._collection.find_one({"_id": user_id}) or {}
-        facts = list(document.get("facts", []))
-        goals = list(document.get("goals", []))
-        name_related = is_name_related_query(query)
-
-        removed_facts = [entry for entry in facts if _entry_matches_query(entry, query, name_related=name_related)]
-        removed_goals = [entry for entry in goals if _entry_matches_query(entry, query, name_related=False)]
-
-        if removed_facts:
-            self._collection.update_one({"_id": user_id}, {"$pull": {"facts": {"$in": removed_facts}}})
-        if removed_goals:
-            self._collection.update_one({"_id": user_id}, {"$pull": {"goals": {"$in": removed_goals}}})
-
-        return {"facts": removed_facts, "goals": removed_goals}
+        # Remove the selected item and retire the old prompt window in the same write.
+        result = self._collection.update_one(selector, {"$set": updates, "$unset": unset})
+        return result.matched_count == 1
 
     async def list_memory_items(self, user_id: int) -> dict[str, list[str]]:
         profile = await self.get_profile(user_id)
@@ -274,20 +240,3 @@ class UserMemoryStore:
             raise MemoryUnavailableError("MongoDB is unavailable.") from exc
         if result.matched_count != 1:
             raise MemoryUnavailableError("User memory document disappeared before context could be reset.")
-
-    def _refresh_summary_sync(self, user_id: int) -> None:
-        document = self._collection.find_one({"_id": user_id}) or {}
-        facts = document.get("facts", [])
-        goals = document.get("goals", [])
-        prefs = document.get("preferences", {})
-
-        parts: list[str] = []
-        if facts:
-            parts.append("Facts: " + ", ".join(facts[:4]))
-        if goals:
-            parts.append("Goals: " + ", ".join(goals[:3]))
-        if prefs:
-            formatted = ", ".join(f"{key}={value}" for key, value in prefs.items())
-            parts.append("Preferences: " + formatted)
-
-        self._collection.update_one({"_id": user_id}, {"$set": {"summary": ". ".join(parts)}})

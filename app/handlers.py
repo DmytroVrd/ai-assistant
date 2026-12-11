@@ -10,12 +10,12 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command
 from aiogram.types import BotCommandScopeChat, Message
 
-from .db import MemoryUnavailableError, UserMemoryStore, is_name_related_query
+from .db import MemoryUnavailableError, UserMemoryStore
 from .formatting import telegram_html_from_markdown
-from .intents import is_memory_request
+from .intents import is_memory_request, is_vague_forget, mentions_memory
 from .llm import GeminiClient
 from .messages import text
-from .schemas import ConversationTurn, ExtractedMemory, UserProfile
+from .schemas import ConversationTurn, UserProfile
 
 
 logger = logging.getLogger(__name__)
@@ -53,10 +53,6 @@ class PendingMemoryWrites:
         await asyncio.gather(*self._latest.values())
 
 
-def _command_payload(message: Message) -> str:
-    return (message.text or "").split(maxsplit=1)[1].strip() if " " in (message.text or "") else ""
-
-
 def _get_user_identity(message: Message) -> tuple[int, str | None] | None:
     if not message.from_user:
         return None
@@ -71,63 +67,12 @@ def _saved_items(profile: UserProfile) -> dict[str, str]:
     }
 
 
-async def _extract_memory_with_fallback(user_message: str, llm_client: GeminiClient) -> ExtractedMemory:
-    try:
-        return await llm_client.extract_memory(user_message)
-    except Exception:
-        logger.exception("Gemini extraction failed for /remember; using the explicit text.")
-        return ExtractedMemory()
-
-
-def _format_removed_items(removed: dict[str, list[str]]) -> str:
-    pieces: list[str] = []
-    if removed["facts"]:
-        pieces.append("facts: " + "; ".join(removed["facts"]))
-    if removed["goals"]:
-        pieces.append("goals: " + "; ".join(removed["goals"]))
-    return "\n".join(pieces)
-
-
 def _render_memory_list(items: list[str], empty_key: str, section_key: str) -> list[str]:
     if items:
         lines = [text(section_key)]
         lines.extend(f"  {index}. {item}" for index, item in enumerate(items, start=1))
         return lines
     return [text(empty_key)]
-
-
-async def _perform_forget(
-    message: Message,
-    memory_store: UserMemoryStore,
-    memory_writes: PendingMemoryWrites,
-    query: str,
-) -> None:
-    identity = _get_user_identity(message)
-    if not identity:
-        await message.answer(text("identity_error"))
-        return
-
-    user_id, username = identity
-    await memory_writes.wait_for_user(user_id)
-    try:
-        await memory_store.ensure_user(user_id, username)
-        removed = await memory_store.forget_fact(user_id, query)
-    except MemoryUnavailableError:
-        await message.answer(text("forget_offline"))
-        return
-
-    if removed["facts"] or removed["goals"]:
-        details = _format_removed_items(removed)
-        if details:
-            await message.answer(text("forget_done_with_details", details=details))
-        else:
-            await message.answer(text("forget_done"))
-        return
-
-    if is_name_related_query(query):
-        await message.answer(text("forget_name_missing"))
-    else:
-        await message.answer(text("forget_no_match"))
 
 
 def build_router(
@@ -159,47 +104,9 @@ def build_router(
 
         await message.answer(text("start_online"))
 
-    @router.message(Command("remember"))
-    async def remember_handler(message: Message) -> None:
-        identity = _get_user_identity(message)
-        if not identity:
-            await message.answer(text("identity_error"))
-            return
-
-        payload = _command_payload(message)
-        if not payload:
-            await message.answer(text("remember_example"))
-            return
-
-        user_id, username = identity
-        try:
-            await memory_writes.wait_for_user(user_id)
-            await memory_store.ensure_user(user_id, username)
-            extracted_memory = await _extract_memory_with_fallback(payload, llm_client)
-            await memory_store.apply_memory(user_id, extracted_memory)
-            if not any(
-                [
-                    extracted_memory.facts,
-                    extracted_memory.current_city,
-                    extracted_memory.goals,
-                    extracted_memory.preferences,
-                ]
-            ):
-                await memory_store.save_explicit_fact(user_id, payload)
-        except MemoryUnavailableError:
-            await message.answer(text("remember_offline"))
-            return
-
-        await message.answer(text("remember_saved"))
-
-    @router.message(Command("forget"))
-    async def forget_handler(message: Message) -> None:
-        payload = _command_payload(message)
-        if not payload:
-            await message.answer(text("forget_example"))
-            return
-
-        await _perform_forget(message, memory_store, memory_writes, payload)
+    @router.message(Command("remember", "forget"))
+    async def legacy_memory_command(message: Message) -> None:
+        await message.answer(text("legacy_memory_help"))
 
     @router.message(Command("facts"))
     async def facts_handler(message: Message) -> None:
@@ -288,22 +195,34 @@ def build_router(
         try:
             await memory_writes.wait_for_user(user_id)
             profile = await memory_store.get_profile(user_id)
+            recent_turns = profile.recent_turns
+            vague_forget = is_vague_forget(user_text)
+            if vague_forget and recent_turns:
+                previous = recent_turns[-1]
+                if mentions_memory(previous.user_msg) or mentions_memory(previous.bot_response):
+                    return text("memory_request_clarify")
+            saved_items = _saved_items(profile)
             decision = await llm_client.classify_memory_intent(
                 user_text,
-                recent_turns=[{"user": turn.user_msg, "assistant": turn.bot_response} for turn in profile.recent_turns],
-                saved_items=_saved_items(profile),
+                recent_turns=[{"user": turn.user_msg, "assistant": turn.bot_response} for turn in recent_turns],
+                saved_items=saved_items,
             )
             if decision.action == "none":
                 return None
             if decision.action == "drop_topic":
                 await memory_store.reset_context(user_id)
                 return text("topic_dropped")
+            if decision.action == "delete_memory":
+                if decision.target is None or decision.target not in saved_items or vague_forget:
+                    return text("memory_request_clarify")
+                removed = await memory_store.delete_saved_item(user_id, profile, decision.target)
+                return text("memory_removed" if removed else "memory_request_stale")
             if decision.action == "remember" and decision.target:
                 memory = await llm_client.extract_memory(decision.target)
                 if memory.facts or memory.current_city or memory.goals or memory.preferences:
                     await memory_store.apply_memory(user_id, memory)
                     return text("remember_saved")
-                return text("remember_example")
+                return text("remember_clarify")
             return text("memory_request_clarify")
         except Exception:
             logger.exception("Could not handle a memory request for user %s.", user_id)
