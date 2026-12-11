@@ -129,7 +129,7 @@ class UserMemoryStore:
         if profile.last_topics:
             lines.append("Recent topics: " + ", ".join(profile.last_topics))
 
-        recent_history = profile.conversation_history[-3:]
+        recent_history = profile.recent_turns
         if recent_history:
             history_lines = ["Recent conversation:"]
             for turn in recent_history:
@@ -243,10 +243,25 @@ class UserMemoryStore:
             await asyncio.to_thread(
                 self._collection.update_one,
                 {"_id": user_id},
-                {"$set": {"conversation_history": [], "last_topics": [], "messages_count": 0}},
+                {
+                    "$set": {"conversation_history": [], "last_topics": [], "messages_count": 0},
+                    "$unset": {"context_start_message_count": ""},
+                },
             )
         except PyMongoError as exc:
             raise MemoryUnavailableError("MongoDB is unavailable.") from exc
+
+    async def reset_context(self, user_id: int) -> None:
+        try:
+            result = await asyncio.to_thread(
+                self._collection.update_one,
+                {"_id": user_id},
+                [{"$set": {"context_start_message_count": {"$ifNull": ["$messages_count", 0]}, "last_topics": []}}],
+            )
+        except PyMongoError as exc:
+            raise MemoryUnavailableError("MongoDB is unavailable.") from exc
+        if result.matched_count != 1:
+            raise MemoryUnavailableError("User memory document disappeared before context could be reset.")
 
     def _refresh_summary_sync(self, user_id: int) -> None:
         document = self._collection.find_one({"_id": user_id}) or {}

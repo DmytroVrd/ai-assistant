@@ -12,21 +12,13 @@ from aiogram.types import BotCommandScopeChat, Message
 
 from .db import MemoryUnavailableError, UserMemoryStore, is_name_related_query
 from .formatting import telegram_html_from_markdown
+from .intents import is_memory_request
 from .llm import GeminiClient
 from .messages import text
-from .schemas import ConversationTurn, ExtractedMemory
+from .schemas import ConversationTurn, ExtractedMemory, UserProfile
 
 
 logger = logging.getLogger(__name__)
-
-NAME_FORGET_PATTERNS = (
-    "забудь як мене звати",
-    "забудь моє ім'я",
-    "забудь мое імя",
-    "forget my name",
-    "forget what my name is",
-)
-
 
 class PendingMemoryWrites:
     def __init__(self) -> None:
@@ -71,17 +63,12 @@ def _get_user_identity(message: Message) -> tuple[int, str | None] | None:
     return message.from_user.id, message.from_user.username
 
 
-def _natural_forget_query(text: str) -> str | None:
-    lowered = text.casefold().strip()
-    if any(pattern in lowered for pattern in NAME_FORGET_PATTERNS):
-        return "name"
-    if lowered.startswith("забудь "):
-        payload = text.strip()[len("забудь ") :].strip()
-        return payload or None
-    if lowered.startswith("forget "):
-        payload = text.strip()[len("forget ") :].strip()
-        return payload or None
-    return None
+def _saved_items(profile: UserProfile) -> dict[str, str]:
+    return {
+        **{f"fact:{index}": fact for index, fact in enumerate(profile.facts)},
+        **{f"goal:{index}": goal for index, goal in enumerate(profile.goals)},
+        **{f"preference:{key}": f"{key}: {value}" for key, value in profile.preferences.items()},
+    }
 
 
 async def _extract_memory_with_fallback(user_message: str, llm_client: GeminiClient) -> ExtractedMemory:
@@ -296,6 +283,31 @@ def build_router(
         )
         await memory_store.apply_memory(user_id, memory)
 
+    async def handle_memory_request(user_id: int, user_text: str) -> str | None:
+        try:
+            await memory_writes.wait_for_user(user_id)
+            profile = await memory_store.get_profile(user_id)
+            decision = await llm_client.classify_memory_intent(
+                user_text,
+                recent_turns=[{"user": turn.user_msg, "assistant": turn.bot_response} for turn in profile.recent_turns],
+                saved_items=_saved_items(profile),
+            )
+            if decision.action == "none":
+                return None
+            if decision.action == "drop_topic":
+                await memory_store.reset_context(user_id)
+                return text("topic_dropped")
+            if decision.action == "remember" and decision.target:
+                memory = await llm_client.extract_memory(decision.target)
+                if memory.facts or memory.goals or memory.preferences:
+                    await memory_store.apply_memory(user_id, memory)
+                    return text("remember_saved")
+                return text("remember_example")
+            return text("memory_request_clarify")
+        except Exception:
+            logger.exception("Could not handle a memory request for user %s.", user_id)
+            return text("memory_request_failed")
+
     @router.message()
     async def chat_handler(message: Message) -> None:
         identity = _get_user_identity(message)
@@ -309,21 +321,26 @@ def build_router(
 
         user_text = message.text
         user_id, username = identity
-        natural_forget_query = _natural_forget_query(user_text)
-        if natural_forget_query is not None:
-            await _perform_forget(message, memory_store, memory_writes, natural_forget_query)
-            return
+        memory_request = is_memory_request(user_text)
 
         user_context = ""
         memory_enabled = True
         try:
             await memory_store.ensure_user(user_id, username)
+            if memory_request:
+                response = await handle_memory_request(user_id, user_text)
+                if response is not None:
+                    await message.answer(response)
+                    return
             user_context = await memory_store.get_user_context(user_id)
         except MemoryUnavailableError:
             memory_enabled = False
             logger.warning("MongoDB unavailable during chat handling; continuing without memory.")
+            if memory_request:
+                await message.answer(text("memory_request_failed"))
+                return
 
-        if memory_enabled:
+        if memory_enabled and not memory_request:
             memory_writes.submit(user_id, lambda: save_automatic_memory(user_id, user_text))
 
         try:

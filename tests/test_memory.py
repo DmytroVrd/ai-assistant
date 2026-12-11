@@ -7,8 +7,9 @@ from aiogram.types import BotCommandScopeChat
 
 from app.db import MemoryUnavailableError, UserMemoryStore, _entry_matches_query, is_name_related_query
 from app.handlers import PendingMemoryWrites, _extract_memory_with_fallback, build_router
+from app.intents import MemoryIntent
 from app.messages import command_definitions
-from app.schemas import ExtractedMemory, UserProfile
+from app.schemas import ConversationTurn, ExtractedMemory, UserProfile
 
 
 def test_extracted_memory_defaults_to_empty_collections() -> None:
@@ -50,8 +51,8 @@ def test_extracted_memory_validates_structured_llm_output() -> None:
     assert memory.topics == ["AI", "Telegram"]
 
 
-def _build_chat_test(llm_client: SimpleNamespace):
-    profile = UserProfile(user_id=123, joined="2026-12-10", facts=["User plays guitar."])
+def _build_chat_test(llm_client: SimpleNamespace, profile: UserProfile | None = None):
+    profile = profile or UserProfile(user_id=123, joined="2026-12-10", facts=["User plays guitar."])
     store = SimpleNamespace(
         ensure_user=AsyncMock(),
         get_profile=AsyncMock(return_value=profile),
@@ -59,6 +60,7 @@ def _build_chat_test(llm_client: SimpleNamespace):
         apply_memory=AsyncMock(),
         append_conversation=AsyncMock(),
         forget_fact=AsyncMock(return_value={"facts": ["User plays football."], "goals": []}),
+        reset_context=AsyncMock(),
     )
     writes = PendingMemoryWrites()
     router = build_router(store, llm_client, writes)
@@ -108,7 +110,7 @@ def test_chat_skips_extraction_when_gate_declines_or_fails(gate_error: Exception
     asyncio.run(scenario())
 
 
-def test_chat_replies_during_extraction_and_forget_waits_for_the_write() -> None:
+def test_chat_replies_during_extraction_and_topic_reset_waits_for_the_write() -> None:
     async def scenario() -> None:
         extraction_started = asyncio.Event()
         finish_extraction = asyncio.Event()
@@ -130,28 +132,83 @@ def test_chat_replies_during_extraction_and_forget_waits_for_the_write() -> None
             generate_reply=AsyncMock(side_effect=generate_reply),
             should_remember=AsyncMock(return_value=True),
             extract_memory=AsyncMock(side_effect=extract_memory),
+            classify_memory_intent=AsyncMock(return_value=MemoryIntent(action="drop_topic", target=None)),
         )
         handle_chat, store, writes = _build_chat_test(llm_client)
         store.apply_memory.side_effect = lambda *args: operations.append("write")
-        store.forget_fact.side_effect = lambda *args: operations.append("forget") or {"facts": [], "goals": []}
+        store.reset_context.side_effect = lambda *args: operations.append("reset")
         message = _message("Я граю у футбол.")
 
         await asyncio.wait_for(handle_chat(message), timeout=2)
         assert message.answer.await_args.args == ("Клас!",)
         store.apply_memory.assert_not_awaited()
 
-        forget = asyncio.create_task(handle_chat(_message("forget football")))
+        forget = asyncio.create_task(handle_chat(_message("Forget it")))
         await asyncio.sleep(0)
-        store.forget_fact.assert_not_awaited()
+        store.reset_context.assert_not_awaited()
         finish_extraction.set()
         await asyncio.wait_for(forget, timeout=2)
         await writes.close()
 
         store.apply_memory.assert_awaited_once_with(123, expected)
-        store.forget_fact.assert_awaited_once_with(123, "football")
-        assert operations == ["write", "forget"]
+        store.reset_context.assert_awaited_once_with(123)
+        store.forget_fact.assert_not_awaited()
+        assert operations == ["write", "reset"]
 
     asyncio.run(scenario())
+
+
+def test_a_quoted_forget_request_never_calls_the_mutation_path() -> None:
+    async def scenario() -> None:
+        llm = SimpleNamespace(
+            generate_reply=AsyncMock(return_value="Translation"),
+            should_remember=AsyncMock(return_value=False),
+            classify_memory_intent=AsyncMock(),
+        )
+        handle, store, writes = _build_chat_test(llm)
+        await handle(_message('Як перекласти «забудь моє ім’я»?'))
+        await writes.close()
+        llm.classify_memory_intent.assert_not_awaited()
+        store.forget_fact.assert_not_awaited()
+        store.reset_context.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_remember_this_uses_the_previous_turn_and_extracts_before_saving() -> None:
+    async def scenario() -> None:
+        profile = UserProfile(user_id=123, joined="2026-12-10", conversation_history=[
+            ConversationTurn(user_msg="I volunteer on Saturdays.", bot_response="That sounds rewarding."),
+        ])
+        memory = ExtractedMemory(facts=["The user volunteers on Saturdays."])
+        llm = SimpleNamespace(
+            classify_memory_intent=AsyncMock(return_value=MemoryIntent(action="remember", target="I volunteer on Saturdays.")),
+            extract_memory=AsyncMock(return_value=memory),
+            generate_reply=AsyncMock(),
+        )
+        handle, store, writes = _build_chat_test(llm, profile)
+        message = _message("Запам’ятай це, будь ласка.")
+        await handle(message)
+        await writes.close()
+        llm.classify_memory_intent.assert_awaited_once_with(
+            message.text, recent_turns=[{"user": "I volunteer on Saturdays.", "assistant": "That sounds rewarding."}], saved_items={},
+        )
+        llm.extract_memory.assert_awaited_once_with("I volunteer on Saturdays.")
+        store.apply_memory.assert_awaited_once_with(123, memory)
+        llm.generate_reply.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_recent_turns_keep_history_but_hide_turns_before_the_boundary() -> None:
+    turns = [ConversationTurn(user_msg=str(i), bot_response="ok") for i in range(4)]
+    profile = UserProfile(user_id=123, joined="2026-12-10", conversation_history=turns, messages_count=30)
+    assert profile.recent_turns == turns[-3:]
+    profile.context_start_message_count = 29
+    assert profile.recent_turns == turns[-1:]
+    profile.context_start_message_count = 30
+    assert profile.recent_turns == []
+    assert profile.conversation_history == turns
 
 
 def test_llm_extraction_result_is_used_directly() -> None:

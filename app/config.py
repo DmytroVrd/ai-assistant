@@ -20,7 +20,7 @@ class Settings(BaseModel):
     mongodb_users_collection: str = Field(default="users", alias="MONGODB_USERS_COLLECTION")
     mongodb_timeout_ms: int = Field(default=1500, alias="MONGODB_TIMEOUT_MS")
     default_tone: str = Field(default="friendly", alias="DEFAULT_TONE")
-    history_window: int = Field(default=20, alias="HISTORY_WINDOW")
+    history_window: int = Field(default=20, alias="HISTORY_WINDOW", gt=0)
     request_timeout_seconds: float = Field(default=45, alias="REQUEST_TIMEOUT_SECONDS", gt=0)
 
     @classmethod

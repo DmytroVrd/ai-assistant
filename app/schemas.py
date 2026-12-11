@@ -31,3 +31,11 @@ class UserProfile(BaseModel):
     summary: str = ""
     last_topics: list[str] = Field(default_factory=list)
     messages_count: int = 0
+    context_start_message_count: int | None = None
+
+    @property
+    def recent_turns(self) -> list[ConversationTurn]:
+        limit = 3
+        if self.context_start_message_count is not None:
+            limit = min(limit, self.messages_count - self.context_start_message_count)
+        return self.conversation_history[-limit:] if limit > 0 else []
