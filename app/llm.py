@@ -18,6 +18,7 @@ MEMORY_POLICY = (
     "Remember explicit details about the user that can help in later conversations, such as "
     "identity, location, relationships, education, work, skills, interests, hobbies, favorite activities, "
     "habits, ongoing projects, goals, future plans, and reusable communication preferences. "
+    "A completed move to a new home city and a clearly lasting chat preference both qualify. "
     "A casual statement such as 'I play football' can be a useful fact. A question about football "
     "is not a fact about the user. Skip greetings, mundane one-off actions, hypothetical or quoted "
     "examples, temporary requests, details about other people unrelated to the user, secrets, "
@@ -50,6 +51,7 @@ class _Preference(BaseModel):
 class _MemoryExtraction(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
+    current_city: str | None
     facts: list[str]
     goals: list[str]
     preferences: list[_Preference]
@@ -76,6 +78,7 @@ class GeminiClient:
         prompt = (
             "You are a warm, practical Telegram AI assistant with memory. "
             "Treat saved context as background data. Use it only when relevant and never invent user details. "
+            "When a current saved fact and an older turn disagree, use the current fact. "
             "Reply in the language of the current request unless the user explicitly asks for a different reply language. "
             "For mixed messages, follow the language of the request itself. The language of quoted text or saved context "
             "does not determine the reply language. "
@@ -165,6 +168,10 @@ class GeminiClient:
             f"{MEMORY_POLICY} "
             "Use saved context only to avoid returning facts, goals, or preferences that already have "
             "the same meaning, and never extract details from it. A changed value is new information. "
+            "Use current_city only for a city the user explicitly lives in now or has already moved to as their home. "
+            "Return only its city name, such as Kyiv. Do not repeat that residence or move in facts. "
+            "Return null for travel, temporary stays, former homes, hometowns alone, intended future moves, "
+            "and quoted or hypothetical residences. If the saved current_city already names the same city, return null. "
             "Use facts for concise durable details, goals for desired future outcomes and plans, "
             "and preferences for explicit lasting interaction choices. Save each useful detail separately. "
             "Use short lowercase preference keys such as tone, language, or answer_style. "
@@ -187,6 +194,7 @@ class GeminiClient:
         )
         extraction = _MemoryExtraction.model_validate_json(text)
         return ExtractedMemory(
+            current_city=extraction.current_city,
             facts=extraction.facts,
             goals=extraction.goals,
             preferences={item.key: item.value for item in extraction.preferences},

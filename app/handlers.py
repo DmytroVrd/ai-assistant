@@ -180,6 +180,7 @@ def build_router(
             if not any(
                 [
                     extracted_memory.facts,
+                    extracted_memory.current_city,
                     extracted_memory.goals,
                     extracted_memory.preferences,
                 ]
@@ -299,7 +300,7 @@ def build_router(
                 return text("topic_dropped")
             if decision.action == "remember" and decision.target:
                 memory = await llm_client.extract_memory(decision.target)
-                if memory.facts or memory.goals or memory.preferences:
+                if memory.facts or memory.current_city or memory.goals or memory.preferences:
                     await memory_store.apply_memory(user_id, memory)
                     return text("remember_saved")
                 return text("remember_example")

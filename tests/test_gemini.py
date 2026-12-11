@@ -45,6 +45,7 @@ def test_gemini_uses_configured_reply_and_memory_models(gemini_transport) -> Non
         '{"should_remember":false}',
         '{"should_remember":true}',
         json.dumps({
+            "current_city": None,
             "facts": ["The user plays football.", "The user likes music."],
             "goals": ["Learn to play guitar."],
             "preferences": [{"key": "answer_style", "value": "short"}],
@@ -89,6 +90,36 @@ def test_gemini_uses_configured_reply_and_memory_models(gemini_transport) -> Non
     assert "explicitly asks for a different reply language" in instruction
 
 
+def test_gemini_extracts_a_completed_move_as_current_city(gemini_transport) -> None:
+    requests, replies = gemini_transport
+    replies.append(json.dumps({
+        "current_city": "Kyiv",
+        "facts": ["The user enjoys football."],
+        "goals": [],
+        "preferences": [],
+        "topics": [],
+    }))
+    settings = Settings(TELEGRAM_TOKEN="test-bot", GEMINI_API_KEY="test-gemini")
+
+    async def exercise() -> ExtractedMemory:
+        client = GeminiClient(settings)
+        try:
+            return await client.extract_memory(
+                "Я переїхав зі Львова до Києва. Люблю футбол.",
+                user_context='{"current_city":"Lviv"}',
+            )
+        finally:
+            await client.close()
+
+    assert asyncio.run(exercise()) == ExtractedMemory(
+        current_city="Kyiv",
+        facts=["The user enjoys football."],
+    )
+    schema = json.loads(requests[0].content)["generationConfig"]["responseJsonSchema"]
+    assert "current_city" in schema["required"]
+    assert {option["type"] for option in schema["properties"]["current_city"]["anyOf"]} == {"string", "null"}
+
+
 @pytest.mark.parametrize("payload", ['{"should_remember":"true"}', "{}", "not JSON"])
 def test_gemini_gate_rejects_invalid_structured_output(gemini_transport, payload: str) -> None:
     _, replies = gemini_transport
@@ -108,7 +139,13 @@ def test_gemini_gate_rejects_invalid_structured_output(gemini_transport, payload
 
 def test_gemini_rejects_an_unsafe_preference_key(gemini_transport) -> None:
     _, replies = gemini_transport
-    replies.append('{"facts":[],"goals":[],"preferences":[{"key":"language.test","value":"uk"}],"topics":[]}')
+    replies.append(json.dumps({
+        "current_city": None,
+        "facts": [],
+        "goals": [],
+        "preferences": [{"key": "language.test", "value": "uk"}],
+        "topics": [],
+    }))
     settings = Settings(TELEGRAM_TOKEN="test-bot", GEMINI_API_KEY="test-gemini")
 
     async def exercise() -> None:

@@ -2,17 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-import logging
 
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError
 
 from .config import Settings
+from .facts import city_fact, update_city_facts
 from .schemas import ConversationTurn, ExtractedMemory, UserProfile
-
-
-logger = logging.getLogger(__name__)
-
 
 NAME_QUERY_MARKERS = (
     "\u0456\u043c'\u044f",
@@ -140,7 +136,7 @@ class UserMemoryStore:
         return "\n".join(lines)
 
     async def apply_memory(self, user_id: int, memory: ExtractedMemory) -> None:
-        if not any([memory.facts, memory.goals, memory.preferences, memory.topics]):
+        if not any([memory.facts, memory.current_city, memory.goals, memory.preferences, memory.topics]):
             return
         try:
             await asyncio.to_thread(self._apply_memory_sync, user_id, memory)
@@ -149,7 +145,7 @@ class UserMemoryStore:
 
     def _apply_memory_sync(self, user_id: int, memory: ExtractedMemory) -> None:
         update: dict[str, object] = {}
-        if memory.facts:
+        if memory.facts and not memory.current_city:
             update.setdefault("$addToSet", {})["facts"] = {"$each": memory.facts}
         if memory.goals:
             update.setdefault("$addToSet", {})["goals"] = {"$each": memory.goals}
@@ -160,19 +156,35 @@ class UserMemoryStore:
                 {f"preferences.{key}": value for key, value in memory.preferences.items()}
             )
 
-        if update:
+        if memory.current_city:
+            self._update_city_sync(user_id, memory.current_city, memory.facts, update)
+        elif update:
             result = self._collection.update_one({"_id": user_id}, update)
             if result.matched_count != 1:
                 raise MemoryUnavailableError("User memory document disappeared before it could be updated.")
-            self._refresh_summary_sync(user_id)
-            logger.info(
-                "Saved memory for user %s: facts=%s goals=%s preferences=%s topics=%s",
-                user_id,
-                len(memory.facts),
-                len(memory.goals),
-                len(memory.preferences),
-                len(memory.topics),
+        self._refresh_summary_sync(user_id)
+
+    def _update_city_sync(
+        self, user_id: int, city: str, new_facts: list[str], update: dict[str, dict[str, object]],
+    ) -> None:
+        for _ in range(3):
+            document = self._collection.find_one({"_id": user_id}, {"facts": 1, "current_city": 1})
+            if document is None:
+                break
+            previous_city = document.get("current_city")
+            previous_facts = document.get("facts", [])
+            old_city_fact = city_fact(previous_city) if previous_city else None
+            facts = [fact for fact in previous_facts if fact != old_city_fact]
+            facts = list(dict.fromkeys(facts + new_facts))
+            update.setdefault("$set", {}).update({"facts": update_city_facts(facts, city), "current_city": city})
+            # Compare the snapshot so a concurrent write cannot lose another fact.
+            expected_facts = previous_facts if "facts" in document else {"$exists": False}
+            result = self._collection.update_one(
+                {"_id": user_id, "facts": expected_facts, "current_city": previous_city}, update,
             )
+            if result.matched_count == 1:
+                return
+        raise MemoryUnavailableError("Could not update the current city on a recent profile snapshot.")
 
     async def save_explicit_fact(self, user_id: int, fact: str) -> None:
         normalized = fact.strip()
