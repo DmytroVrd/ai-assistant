@@ -8,11 +8,11 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.fsm.strategy import FSMStrategy
 
-from config import get_settings
-from db import UserMemoryStore
-from handlers import PendingMemoryWrites, build_router
-from i18n import command_definitions, normalize_language
-from llm import GeminiClient
+from .config import get_settings
+from .db import UserMemoryStore
+from .handlers import PendingMemoryWrites, build_router
+from .i18n import command_definitions, normalize_language
+from .llm import GeminiClient
 
 
 logging.basicConfig(

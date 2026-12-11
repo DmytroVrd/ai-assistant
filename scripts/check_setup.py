@@ -8,9 +8,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from config import Settings, get_settings
-from db import UserMemoryStore
-from llm import GeminiClient
+from app.config import Settings, get_settings
+from app.db import UserMemoryStore
+from app.llm import GeminiClient
 
 
 async def check_mongodb(settings: Settings) -> bool:

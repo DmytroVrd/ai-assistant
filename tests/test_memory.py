@@ -4,10 +4,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from config import Settings
-from db import MemoryUnavailableError, UserMemoryStore, _entry_matches_query, is_name_related_query
-from handlers import PendingMemoryWrites, _extract_memory_with_fallback, build_router
-from schemas import ExtractedMemory, UserProfile
+from app.config import Settings
+from app.db import MemoryUnavailableError, UserMemoryStore, _entry_matches_query, is_name_related_query
+from app.handlers import PendingMemoryWrites, _extract_memory_with_fallback, build_router
+from app.schemas import ExtractedMemory, UserProfile
 
 
 def test_extracted_memory_defaults_to_empty_collections() -> None:

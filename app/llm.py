@@ -8,8 +8,8 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from config import Settings
-from schemas import ExtractedMemory
+from .config import Settings
+from .schemas import ExtractedMemory
 
 
 MEMORY_POLICY = (

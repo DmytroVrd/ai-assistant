@@ -6,9 +6,9 @@ import pytest
 from google import genai
 from google.genai import types
 
-from config import Settings
-from llm import GeminiClient
-from schemas import ExtractedMemory
+from app.config import Settings
+from app.llm import GeminiClient
+from app.schemas import ExtractedMemory
 
 
 @pytest.fixture

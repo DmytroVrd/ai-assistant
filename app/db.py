@@ -7,8 +7,8 @@ import logging
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError
 
-from config import Settings
-from schemas import ConversationTurn, ExtractedMemory, UserProfile
+from .config import Settings
+from .schemas import ConversationTurn, ExtractedMemory, UserProfile
 
 
 logger = logging.getLogger(__name__)

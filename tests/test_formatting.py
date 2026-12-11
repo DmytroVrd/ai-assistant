@@ -1,4 +1,4 @@
-from formatting import telegram_html_from_markdown
+from app.formatting import telegram_html_from_markdown
 
 
 def test_converts_markdown_bold_to_telegram_html() -> None:

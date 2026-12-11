@@ -9,12 +9,12 @@ from aiogram.enums import ParseMode
 from aiogram.filters import Command
 from aiogram.types import BotCommandScopeChat, Message
 
-from config import Settings
-from db import MemoryUnavailableError, UserMemoryStore, is_name_related_query
-from formatting import telegram_html_from_markdown
-from i18n import command_definitions, normalize_language, t
-from llm import GeminiClient
-from schemas import ConversationTurn, ExtractedMemory
+from .config import Settings
+from .db import MemoryUnavailableError, UserMemoryStore, is_name_related_query
+from .formatting import telegram_html_from_markdown
+from .i18n import command_definitions, normalize_language, t
+from .llm import GeminiClient
+from .schemas import ConversationTurn, ExtractedMemory
 
 
 logger = logging.getLogger(__name__)
