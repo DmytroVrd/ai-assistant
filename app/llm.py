@@ -9,7 +9,7 @@ from google.genai import types
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .config import Settings
-from .intents import MemoryIntent, is_memory_request
+from .intents import MemoryIntent, bulk_forget_scope, is_memory_request
 from .schemas import ExtractedMemory
 
 
@@ -120,7 +120,10 @@ class GeminiClient:
         saved_items: dict[str, str],
     ) -> MemoryIntent:
         if not is_memory_request(user_message):
-            return MemoryIntent(action="none", target=None)
+            return MemoryIntent(action="none")
+        bulk_scope = bulk_forget_scope(user_message)
+        if bulk_scope == "unscoped":
+            return MemoryIntent(action="clarify")
 
         prompt = (
             "Classify the current user's direct request about assistant memory or changing the subject. "
@@ -133,33 +136,44 @@ class GeminiClient:
             "Use drop_topic when the user asks to move on from the ongoing conversation or cancel a task. "
             "For example, 'forget it' after a request to draft a message drops that task. "
             "If 'forget it' could refer to a saved detail or the current subject, use clarify. "
-            "Use delete_memory only when the user clearly wants a particular saved item removed and exactly "
-            "one supplied saved item matches. Set target to that item's exact key from saved_items. "
-            "For example, 'delete my saved city' can delete a single supplied current city; if the city is "
-            "missing or multiple records match, use clarify. Never invent an ID or resolve by guessing. "
+            "Use delete_memory only when the user clearly wants saved information removed. Use item_ids for "
+            "the exact matching keys from saved_items. When bulk_scope is topic, return every saved item ID "
+            "semantically about the explicitly named topic, including paraphrases and contradictory facts. "
+            "For example, 'forget everything about swimming' matches both liking and disliking swimming, "
+            "while the user's name and unrelated memories do not match. If the topic is unclear or nothing "
+            "matches, use clarify. When bulk_scope is null, return exactly one matching item ID or clarify. "
+            "For example, 'delete my saved city' can delete a single supplied current city. "
+            "Never invent an ID or resolve by guessing. "
             "A matching detail in recent_turns is not itself a saved item. "
-            "For none, drop_topic, or clarify, set target to null."
+            "Set target to null except for remember. Use an empty item_ids list except for delete_memory."
         )
         contents = json.dumps(
             {
                 "current_message": user_message,
                 "recent_turns": recent_turns,
                 "saved_items": saved_items,
+                "bulk_scope": bulk_scope,
             },
             ensure_ascii=False,
         )
+        schema = MemoryIntent.model_json_schema()
+        schema["properties"]["target"].pop("default", None)
+        schema["required"] = list(schema["properties"])
         text = await self._generate_text(
             self._settings.gemini_memory_model,
             contents,
             types.GenerateContentConfig(
                 system_instruction=prompt,
                 response_mime_type="application/json",
-                response_json_schema=MemoryIntent.model_json_schema(),
+                response_json_schema=schema,
             ),
         )
         intent = MemoryIntent.model_validate_json(text)
-        if intent.action == "delete_memory" and intent.target not in saved_items:
-            return MemoryIntent(action="clarify", target=None)
+        if intent.action == "delete_memory" and (
+            (len(intent.item_ids) > 1 and bulk_scope != "topic")
+            or any(item_id not in saved_items for item_id in intent.item_ids)
+        ):
+            return MemoryIntent(action="clarify")
         return intent
 
     async def extract_memory(self, user_message: str, *, user_context: str = "") -> ExtractedMemory:

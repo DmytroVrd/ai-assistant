@@ -12,7 +12,7 @@ from aiogram.types import BotCommandScopeChat, Message
 
 from .db import MemoryUnavailableError, UserMemoryStore
 from .formatting import telegram_html_from_markdown
-from .intents import is_memory_request, is_vague_forget, mentions_memory
+from .intents import bulk_forget_scope, is_memory_request, is_vague_forget, mentions_memory
 from .llm import GeminiClient
 from .messages import text
 from .schemas import ConversationTurn, UserProfile
@@ -179,6 +179,9 @@ def build_router(
         await memory_store.apply_memory(user_id, memory)
 
     async def handle_memory_request(user_id: int, user_text: str) -> str | None:
+        scope = bulk_forget_scope(user_text)
+        if scope == "unscoped":
+            return text("memory_topic_clarify")
         try:
             await memory_writes.wait_for_user(user_id)
             profile = await memory_store.get_profile(user_id)
@@ -200,10 +203,15 @@ def build_router(
                 await memory_store.reset_context(user_id)
                 return text("topic_dropped")
             if decision.action == "delete_memory":
-                if decision.target is None or decision.target not in saved_items or vague_forget:
+                item_ids = decision.item_ids
+                if vague_forget or not item_ids or not set(item_ids).issubset(saved_items):
                     return text("memory_request_clarify")
-                removed = await memory_store.delete_saved_item(user_id, profile, decision.target)
-                return text("memory_removed" if removed else "memory_request_stale")
+                if len(item_ids) > 1 and scope != "topic":
+                    return text("memory_request_clarify")
+                removed = await memory_store.delete_saved_items(user_id, profile, item_ids)
+                if removed > 1:
+                    return text("memory_removed_multiple", count=removed)
+                return text("memory_removed" if removed == 1 else "memory_request_stale")
             if decision.action == "remember" and decision.target:
                 memory = await llm_client.extract_memory(decision.target)
                 if memory.facts or memory.current_city or memory.goals or memory.preferences:

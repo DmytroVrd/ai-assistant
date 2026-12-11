@@ -46,7 +46,7 @@ def _build_chat_test(llm_client: SimpleNamespace, profile: UserProfile | None = 
         get_user_context=AsyncMock(return_value="Facts: User plays guitar."),
         apply_memory=AsyncMock(),
         append_conversation=AsyncMock(),
-        delete_saved_item=AsyncMock(return_value=True),
+        delete_saved_items=AsyncMock(return_value=1),
         reset_context=AsyncMock(),
     )
     writes = PendingMemoryWrites()
@@ -139,7 +139,7 @@ def test_chat_replies_during_extraction_and_topic_reset_waits_for_the_write() ->
 
         store.apply_memory.assert_awaited_once_with(123, expected)
         store.reset_context.assert_awaited_once_with(123)
-        store.delete_saved_item.assert_not_awaited()
+        store.delete_saved_items.assert_not_awaited()
         assert operations == ["write", "reset"]
 
     asyncio.run(scenario())
@@ -156,7 +156,7 @@ def test_a_quoted_forget_request_never_calls_the_mutation_path() -> None:
         await handle(_message('Як перекласти «забудь моє ім’я»?'))
         await writes.close()
         llm.classify_memory_intent.assert_not_awaited()
-        store.delete_saved_item.assert_not_awaited()
+        store.delete_saved_items.assert_not_awaited()
         store.reset_context.assert_not_awaited()
 
     asyncio.run(scenario())
@@ -201,8 +201,8 @@ def test_recent_turns_keep_history_but_hide_turns_before_the_boundary() -> None:
 @pytest.mark.parametrize(
     ("user_text", "target", "db_result", "expected"),
     [
-        ("Remove my saved city from memory", "fact:0", True, "I removed that saved detail"),
-        ("Remove my saved city from memory", "fact:0", False, "Your saved details changed"),
+        ("Remove my saved city from memory", "fact:0", 1, "I removed that saved detail"),
+        ("Remove my saved city from memory", "fact:0", 0, "Your saved details changed"),
         ("Remove my saved city from memory", "fact:99", None, "Do you want to drop the topic"),
         ("Forget it", "fact:0", None, "Do you want to drop the topic"),
     ],
@@ -211,18 +211,18 @@ def test_conversational_delete_verifies_the_target_and_the_write(user_text, targ
     async def scenario() -> None:
         profile = UserProfile(user_id=123, joined="2026-12-10", facts=["The user lives in Kyiv."])
         llm = SimpleNamespace(classify_memory_intent=AsyncMock(
-            return_value=MemoryIntent(action="delete_memory", target=target),
+            return_value=MemoryIntent(action="delete_memory", item_ids=[target]),
         ))
         handle, store, writes = _build_chat_test(llm, profile)
-        store.delete_saved_item.return_value = db_result
+        store.delete_saved_items.return_value = db_result
         message = _message(user_text)
         await handle(message)
         await writes.close()
 
         if db_result is None:
-            store.delete_saved_item.assert_not_awaited()
+            store.delete_saved_items.assert_not_awaited()
         else:
-            store.delete_saved_item.assert_awaited_once_with(123, profile, target)
+            store.delete_saved_items.assert_awaited_once_with(123, profile, [target])
         store.append_conversation.assert_not_awaited()
         assert message.answer.await_args.args[0].startswith(expected)
 
@@ -240,9 +240,54 @@ def test_forget_it_after_discussing_saved_details_asks_instead_of_guessing() -> 
         await handle(message)
         await writes.close()
         llm.classify_memory_intent.assert_not_awaited()
-        store.delete_saved_item.assert_not_awaited()
+        store.delete_saved_items.assert_not_awaited()
         store.reset_context.assert_not_awaited()
         assert "Do you want to drop the topic" in message.answer.await_args.args[0]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("user_text", "expected", "allow_batch"),
+    [
+        ("forget everything about swimming", "I removed 2 saved details", True),
+        ("forget my favorite sport", "Do you want to drop the topic", False),
+    ],
+)
+def test_multiple_targets_require_a_named_bulk_topic(user_text: str, expected: str, allow_batch: bool) -> None:
+    async def scenario() -> None:
+        profile = UserProfile(user_id=123, joined="2026-12-10", facts=[
+            "User loves swimming", "User's name is Morgan", "User hates swimming",
+        ])
+        targets = ["fact:0", "fact:2"]
+        llm = SimpleNamespace(classify_memory_intent=AsyncMock(
+            return_value=MemoryIntent(action="delete_memory", item_ids=targets),
+        ))
+        handle, store, writes = _build_chat_test(llm, profile)
+        store.delete_saved_items.return_value = 2
+        message = _message(user_text)
+        await handle(message)
+        await writes.close()
+
+        if allow_batch:
+            store.delete_saved_items.assert_awaited_once_with(123, profile, targets)
+        else:
+            store.delete_saved_items.assert_not_awaited()
+        assert message.answer.await_args.args[0].startswith(expected)
+
+    asyncio.run(scenario())
+
+
+def test_forget_everything_without_a_topic_asks_without_calling_gemini() -> None:
+    async def scenario() -> None:
+        llm = SimpleNamespace(classify_memory_intent=AsyncMock())
+        handle, store, writes = _build_chat_test(llm)
+        message = _message("Forget everything")
+        await handle(message)
+        await writes.close()
+        llm.classify_memory_intent.assert_not_awaited()
+        store.delete_saved_items.assert_not_awaited()
+        assert "Which topic" in message.answer.await_args.args[0]
 
     asyncio.run(scenario())
 

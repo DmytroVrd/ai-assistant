@@ -151,44 +151,61 @@ class UserMemoryStore:
                 return
         raise MemoryUnavailableError("Could not update the current city on a recent profile snapshot.")
 
-    async def delete_saved_item(self, user_id: int, profile: UserProfile, target: str) -> bool:
+    async def delete_saved_items(self, user_id: int, profile: UserProfile, targets: list[str]) -> int:
         try:
-            return await asyncio.to_thread(self._delete_saved_item_sync, user_id, profile, target)
+            return await asyncio.to_thread(self._delete_saved_items_sync, user_id, profile, targets)
         except PyMongoError as exc:
             raise MemoryUnavailableError("MongoDB is unavailable.") from exc
 
-    def _delete_saved_item_sync(self, user_id: int, profile: UserProfile, target: str) -> bool:
-        if profile.user_id != user_id:
-            return False
-        kind, _, key = target.partition(":")
+    def _delete_saved_items_sync(self, user_id: int, profile: UserProfile, targets: list[str]) -> int:
+        if profile.user_id != user_id or not targets or len(set(targets)) != len(targets):
+            return 0
+
+        groups = {"fact": ("facts", profile.facts), "goal": ("goals", profile.goals)}
+        selected_facts_and_goals: dict[str, set[str]] = {}
+        selected_preferences: set[str] = set()
+        for target in targets:
+            kind, _, key = target.partition(":")
+            if kind == "preference" and key in profile.preferences:
+                selected_preferences.add(key)
+                continue
+            if kind not in groups or not (key.isascii() and key.isdecimal() and len(key) <= 9):
+                return 0
+            field, values = groups[kind]
+            index = int(key)
+            if str(index) != key or index >= len(values):
+                return 0
+            selected_facts_and_goals.setdefault(field, set()).add(values[index])
+
         unset = {"summary": ""}
         selector: dict[str, object] = {
             "_id": user_id,
             "messages_count": profile.messages_count or {"$in": [0, None]},
         }
         updates: dict[str, object] = {"context_start_message_count": profile.messages_count, "last_topics": []}
-        if kind == "preference" and key in profile.preferences:
+        removed_count = 0
+        if selected_preferences:
             selector["preferences"] = profile.preferences
-            updates["preferences"] = {name: value for name, value in profile.preferences.items() if name != key}
-        elif kind in {"fact", "goal"} and key.isascii() and key.isdecimal() and len(key) <= 9:
-            field = "facts" if kind == "fact" else "goals"
-            values = profile.facts if kind == "fact" else profile.goals
-            index = int(key)
-            if str(index) != key or index >= len(values):
-                return False
-            selected = values[index]
+            updates["preferences"] = {
+                name: value for name, value in profile.preferences.items() if name not in selected_preferences
+            }
+            removed_count += len(selected_preferences)
+        for field, values in groups.values():
+            if field not in selected_facts_and_goals:
+                continue
+            selected = selected_facts_and_goals[field]
+            remaining = [value for value in values if value not in selected]
             selector[field] = values
-            updates[field] = [value for value in values if value != selected]
-            if kind == "fact":
+            updates[field] = remaining
+            removed_count += len(values) - len(remaining)
+            if field == "facts":
                 selector["current_city"] = profile.current_city
-                if profile.current_city and selected == city_fact(profile.current_city):
+                if profile.current_city and city_fact(profile.current_city) in selected:
                     unset["current_city"] = ""
-        else:
-            return False
 
-        # Remove the selected item and retire the old prompt window in the same write.
+        # Compare every affected field, then remove all selected details in one write.
         result = self._collection.update_one(selector, {"$set": updates, "$unset": unset})
-        return result.matched_count == 1
+        return removed_count if result.matched_count == 1 else 0
 
     async def list_memory_items(self, user_id: int) -> dict[str, list[str]]:
         profile = await self.get_profile(user_id)

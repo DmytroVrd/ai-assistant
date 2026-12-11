@@ -7,6 +7,7 @@ from google import genai
 from google.genai import types
 
 from app.config import Settings
+from app.intents import MemoryIntent, bulk_forget_scope, is_memory_request
 from app.llm import GeminiClient
 from app.schemas import ExtractedMemory
 
@@ -118,6 +119,67 @@ def test_gemini_extracts_a_completed_move_as_current_city(gemini_transport) -> N
     schema = json.loads(requests[0].content)["generationConfig"]["responseJsonSchema"]
     assert "current_city" in schema["required"]
     assert {option["type"] for option in schema["properties"]["current_city"]["anyOf"]} == {"string", "null"}
+
+
+@pytest.mark.parametrize(("message", "scope"), [
+    ("Forget everything about swimming", "topic"),
+    ("Please delete all my saved facts about swimming.", "topic"),
+    ("Забудь усе, що ти пам’ятаєш про плавання", "topic"),
+    ("Видали всі спогади про плавання", "topic"),
+    ("Forget everything", "unscoped"),
+    ("Forget everything about it", "unscoped"),
+    ("Forget everything about me except swimming", "unscoped"),
+    ("Забудь усе про це", "unscoped"),
+    ("Forget swimming", None),
+    ('Translate "forget everything about swimming"', None),
+    ('"Forget everything about swimming"', None),
+])
+def test_bulk_forget_requires_a_direct_named_topic(message: str, scope: str | None) -> None:
+    assert bulk_forget_scope(message) == scope
+    if scope is not None:
+        assert is_memory_request(message)
+
+
+def test_gemini_bulk_forget_uses_exact_ids_for_the_named_topic(gemini_transport) -> None:
+    requests, replies = gemini_transport
+    saved_items = {
+        "fact-1": "The user loves swimming.",
+        "fact-2": "The user hates swimming.",
+        "fact-3": "The user's name is Dmytro.",
+    }
+    swimming_only = '{"action":"delete_memory","target":null,"item_ids":["fact-1","fact-2"]}'
+    unknown_id = '{"action":"delete_memory","target":null,"item_ids":["fact-1","invented"]}'
+    replies.extend([swimming_only, swimming_only, unknown_id])
+    settings = Settings(TELEGRAM_TOKEN="test-bot", GEMINI_API_KEY="test-gemini")
+
+    async def exercise() -> None:
+        client = GeminiClient(settings)
+        try:
+            decision = await client.classify_memory_intent(
+                "Forget everything about swimming", recent_turns=[], saved_items=saved_items,
+            )
+            assert decision == MemoryIntent(action="delete_memory", item_ids=["fact-1", "fact-2"])
+            for request in ("Forget swimming", "Forget everything about swimming", "Forget everything about it"):
+                decision = await client.classify_memory_intent(request, recent_turns=[], saved_items=saved_items)
+                assert decision == MemoryIntent(action="clarify")
+        finally:
+            await client.close()
+
+    asyncio.run(exercise())
+
+    bulk, single, unknown = map(lambda request: json.loads(request.content), requests)
+    bulk_input = json.loads(bulk["contents"][0]["parts"][0]["text"])
+    assert bulk_input["saved_items"] == saved_items
+    assert bulk_input["bulk_scope"] == "topic"
+    assert json.loads(single["contents"][0]["parts"][0]["text"])["bulk_scope"] is None
+    assert json.loads(unknown["contents"][0]["parts"][0]["text"])["bulk_scope"] == "topic"
+    instruction = bulk["systemInstruction"]["parts"][0]["text"]
+    assert "every saved item ID" in instruction
+    assert "both liking and disliking swimming" in instruction
+    assert "the user's name and unrelated memories do not match" in instruction
+    schema = bulk["generationConfig"]["responseJsonSchema"]
+    assert set(schema["required"]) == {"action", "target", "item_ids"}
+    assert schema["properties"]["item_ids"]["items"]["type"] == "string"
 
 
 @pytest.mark.parametrize("payload", ['{"should_remember":"true"}', "{}", "not JSON"])

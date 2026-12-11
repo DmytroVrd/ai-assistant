@@ -6,7 +6,7 @@ A Telegram bot that replies through Gemini and uses a separate background check 
 
 The bot sends conversational replies while a background Gemini check looks for details worth saving. When you say you have moved to a new home city, the saved current city updates to reflect the move.
 
-Talk to the bot naturally to manage memory. `Remember that I enjoy playing chess` saves a fact, `Remove my saved city from memory` removes that detail, and `Let's move on` closes the current topic. If a deletion request could refer to several items or to the current topic, the bot asks you to narrow it down.
+Talk to the bot naturally to manage memory. `Remember that I enjoy playing chess` saves a fact, `Remove my saved city from memory` removes that detail, and `Let's move on` closes the current topic. `Forget everything about swimming` removes saved details that match the named topic. If the topic or target is unclear, the bot asks you to narrow it down.
 
 MongoDB stores up to 20 full conversation turns per user by default, removing the oldest turns as the window fills. Gemini sees up to three recent turns along with the saved profile. Dropping a topic or deleting a saved detail starts fresh conversation context for Gemini. MongoDB retains earlier turns until they roll out of the window or you purge them with `/clear`.
 

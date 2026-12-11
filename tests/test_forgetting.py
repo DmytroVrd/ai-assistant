@@ -83,7 +83,7 @@ def saved_memory() -> tuple[UserMemoryStore, _MemoryCollection, UserProfile]:
 def test_deleting_current_city_removes_duplicates_and_excludes_old_context(saved_memory) -> None:
     store, collection, profile = saved_memory
 
-    assert store._delete_saved_item_sync(profile.user_id, profile, "fact:0") is True
+    assert store._delete_saved_items_sync(profile.user_id, profile, ["fact:0"]) == 2
 
     assert len(collection.updates) == 1
     assert collection.document["facts"] == [HOBBY]
@@ -117,7 +117,7 @@ def test_other_deletions_preserve_the_current_city(
 ) -> None:
     store, collection, profile = saved_memory
 
-    assert store._delete_saved_item_sync(profile.user_id, profile, target) is True
+    assert store._delete_saved_items_sync(profile.user_id, profile, [target]) == (2 if target == "goal:0" else 1)
 
     assert len(collection.updates) == 1
     assert collection.document["facts"] == expected_facts
@@ -133,7 +133,7 @@ def test_deletion_supports_legacy_profiles_without_a_city_or_message_counter(sav
     del collection.document["messages_count"]
     legacy_profile = store._get_profile_sync(profile.user_id)
 
-    assert store._delete_saved_item_sync(profile.user_id, legacy_profile, "fact:0") is True
+    assert store._delete_saved_items_sync(profile.user_id, legacy_profile, ["fact:0"]) == 2
 
     assert collection.document["facts"] == [HOBBY]
     assert collection.document["context_start_message_count"] == 0
@@ -157,7 +157,7 @@ def test_deletion_supports_legacy_profiles_without_a_city_or_message_counter(sav
 def test_invalid_or_cross_user_targets_do_not_access_the_database(saved_memory, user_id: int, target: str) -> None:
     store, collection, profile = saved_memory
 
-    assert store._delete_saved_item_sync(user_id, profile, target) is False
+    assert store._delete_saved_items_sync(user_id, profile, [target]) == 0
 
     assert collection.reads == []
     assert collection.updates == []
@@ -178,7 +178,50 @@ def test_deletion_preserves_concurrent_changes(saved_memory, target: str, field:
     collection.document[field] = changed_value
     before = deepcopy(collection.document)
 
-    assert store._delete_saved_item_sync(profile.user_id, profile, target) is False
+    assert store._delete_saved_items_sync(profile.user_id, profile, [target]) == 0
 
     assert len(collection.updates) == 1
     assert collection.document == before
+
+
+def test_deletes_all_selected_swimming_details_in_one_write() -> None:
+    profile = UserProfile(
+        user_id=123,
+        joined="2026-12-10",
+        facts=["User loves swimming", "User's name is Morgan", "User hates swimming"],
+        goals=["User wants to learn swimming", OTHER_GOAL],
+        preferences={"tone": "friendly"},
+        conversation_history=[ConversationTurn(user_msg="I like swimming", bot_response="Sounds fun")],
+        messages_count=1,
+    )
+    store = object.__new__(UserMemoryStore)
+    collection = _MemoryCollection(profile)
+    store._collection = collection
+
+    assert store._delete_saved_items_sync(123, profile, ["fact:0", "fact:2", "goal:0"]) == 3
+
+    assert len(collection.updates) == 1
+    updated = store._get_profile_sync(123)
+    assert updated.facts == ["User's name is Morgan"]
+    assert updated.goals == [OTHER_GOAL]
+    assert updated.preferences == {"tone": "friendly"}
+    assert updated.conversation_history == profile.conversation_history
+    assert updated.recent_turns == []
+
+
+def test_one_stale_field_cancels_the_entire_batch(saved_memory) -> None:
+    store, collection, profile = saved_memory
+    collection.document["goals"] = [OTHER_GOAL]
+    before = deepcopy(collection.document)
+
+    assert store._delete_saved_items_sync(123, profile, ["fact:0", "goal:0"]) == 0
+    assert len(collection.updates) == 1
+    assert collection.document == before
+
+
+@pytest.mark.parametrize("targets", [[], ["fact:0", "fact:0"], ["fact:0", "goal:99"]])
+def test_invalid_batch_never_deletes_the_valid_part(saved_memory, targets: list[str]) -> None:
+    store, collection, profile = saved_memory
+
+    assert store._delete_saved_items_sync(123, profile, targets) == 0
+    assert collection.updates == []
