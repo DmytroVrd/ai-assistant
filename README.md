@@ -6,9 +6,13 @@ A Telegram bot that replies through Gemini and uses a separate background check 
 
 Captured in Telegram Desktop using an isolated test profile. `/summary` shows the saved city and chess hobby after each step.
 
-| Save Lviv and chess | Update the city to Kyiv |
-| --- | --- |
-| ![Telegram summary showing Lviv and the chess hobby](docs/screenshots/telegram-save-memory.png) | ![Telegram summary showing Kyiv and the same chess hobby](docs/screenshots/telegram-update-memory.png) |
+**Save Lviv and chess.**
+
+![Telegram summary showing Lviv and the chess hobby](docs/screenshots/telegram-memory-saved.png)
+
+**Update the city to Kyiv.** The chess hobby stays in the profile.
+
+![Telegram summary showing Kyiv and the same chess hobby](docs/screenshots/telegram-update-memory.png)
 
 ## How it works
 
