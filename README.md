@@ -2,6 +2,14 @@
 
 A Telegram bot that replies through Gemini and uses a separate background check to decide what to remember. MongoDB stores each user's facts, goals, preferences, and recent conversation history under their Telegram ID.
 
+## Demo
+
+Captured in Telegram Desktop using an isolated test profile. `/summary` shows the saved city and chess hobby after each step.
+
+| Save Lviv and chess | Update the city to Kyiv |
+| --- | --- |
+| ![Telegram summary showing Lviv and the chess hobby](docs/screenshots/telegram-save-memory.png) | ![Telegram summary showing Kyiv and the same chess hobby](docs/screenshots/telegram-update-memory.png) |
+
 ## How it works
 
 The bot sends conversational replies while a background Gemini check looks for details worth saving. When you say you have moved to a new home city, the saved current city updates to reflect the move.
